@@ -718,9 +718,12 @@ def test_a_failure_is_reported_without_closing_preferences(qapp, tmp_path, monke
     warnings = []
     monkeypatch.setattr(default_manager, "replace_explorer", fail)
     monkeypatch.setattr(default_manager, "notify_windows", lambda: None)
+    # Sin reemplazar al Explorador, sea cual sea el estado del equipo: si ya lo reemplaza, marcar la opción no cambia nada.
+    monkeypatch.setattr(default_manager, "windows_state", lambda registry: (False, False))
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
     config = Config(str(tmp_path))
     page = FileManagerPage(config)
+    assert not page.filesystem.isChecked()
     page.filesystem.setChecked(True)
     page.apply_to(config)
     assert warnings and "denegado" in warnings[0][2]

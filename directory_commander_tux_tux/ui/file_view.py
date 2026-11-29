@@ -1070,8 +1070,9 @@ class Breadcrumb(QFrame):
         self._row.setContentsMargins(0, 0, 0, 0)
         self._row.setSpacing(0)
 
-        # Desplegable con los tramos de la ruta que no caben y los lugares del sistema
-        self._overflow_button = QToolButton()
+        # Desplegable con los tramos de la ruta que no caben y los lugares del sistema.
+        # Con padre desde el principio: sin él, mostrarlo lo abriría un instante como ventana suelta.
+        self._overflow_button = QToolButton(self._bar)
         self._overflow_button.setObjectName("crumbOverflow")
         self._overflow_button.setAutoRaise(True)
         self._overflow_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -1080,7 +1081,6 @@ class Breadcrumb(QFrame):
         self._overflow_menu.aboutToShow.connect(self._fill_overflow_menu)
         self._overflow_button.setMenu(self._overflow_menu)
         self._apply_overflow_icon()
-        self._overflow_button.show()
         self._row.addWidget(self._overflow_button)
 
         self._edit = QLineEdit()

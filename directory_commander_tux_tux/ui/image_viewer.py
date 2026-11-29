@@ -180,6 +180,7 @@ class ImageViewer(QMainWindow):
         add("crop", tr("Recortar"), "crop", lambda: self.set_cropping(not self.crop.isVisible()), "C", True)
         add("save_crop", tr("Guardar selección…"), "savecrop", self.save_crop, "Ctrl+S")
         add("copy", tr("Copiar la imagen"), "copy", self.copy_image, "Ctrl+C")
+        add("copy_path", tr("Copiar ruta del archivo"), "copypath", self.copy_path, "Ctrl+Shift+C")  # el atajo de la ventana principal
         add("ai_prompt", tr("Info de IA"), "comment", self.toggle_prompt_panel, checkable=True)
         add("rename", tr("Renombrar"), "rename", self.rename_current, "F2")
         add("delete", tr("Eliminar"), "delete", self.delete_current, "Del")
@@ -196,7 +197,7 @@ class ImageViewer(QMainWindow):
         by_key = self.actions_by_key
         bar = self.menuBar()
         for title, keys in ((tr("&Archivo"), ("open_system", "reveal", None, "close")),
-                            (tr("&Editar"), ("copy", None, "crop", "save_crop", None, "rename", "delete")),
+                            (tr("&Editar"), ("copy", "copy_path", None, "crop", "save_crop", None, "rename", "delete")),
                             (tr("&Ver"), ("previous", "next", "first", "last", None, "zoom_in", "zoom_out", "actual", "fit_shrink",
                                       "fit_enlarge", None, "rotate_left", "rotate_right", None, "fullscreen", "slideshow", None, "ai_prompt"))):
             menu = bar.addMenu(title)
@@ -599,6 +600,13 @@ class ImageViewer(QMainWindow):
             QApplication.clipboard().setPixmap(self._shown if area.isEmpty() else self._shown.copy(area))
             self.statusBar().showMessage(tr("Selección copiada") if not area.isEmpty() else tr("Imagen copiada"), 2000)
 
+    def copy_path(self) -> None:
+        """La ruta de la imagen que se está viendo, como texto: igual que «Copiar rutas como texto» en la lista."""
+        path = self.current_path
+        if path:
+            QApplication.clipboard().setText(path)
+            self.statusBar().showMessage(tr("Ruta copiada: {path}", path=path), 3000)
+
     def copy_full_image(self) -> None:
         if self._shown is not None:
             QApplication.clipboard().setPixmap(self._shown)
@@ -651,6 +659,7 @@ class ImageViewer(QMainWindow):
             copy_all.triggered.connect(self.copy_full_image)
         else:
             menu.addAction(by_key["copy"])
+        menu.addAction(by_key["copy_path"])
 
         menu.addAction(by_key["crop"])
         if has_selection:
