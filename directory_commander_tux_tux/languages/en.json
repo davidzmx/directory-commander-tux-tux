@@ -44,6 +44,8 @@
     "Abrir archivos": "Opening files",
     "Abrir archivos y carpetas con un clic; seleccionar con la marca + de su icono": "Open files and folders with one click; select with the + mark on their icon",
     "Abrir con": "Open with",
+    "Abrir con un clic": "Open with one click",
+    "Abrir archivos y carpetas con un clic (y seleccionar con la marca + de su icono) o con doble clic": "Open files and folders with one click (and select with the + mark on their icon) or with a double click",
     "Abrir con la aplicación del sistema": "Open with the system application",
     "Abrir con {APP_NAME}": "Open with {APP_NAME}",
     "Abrir con {name}": "Open with {name}",

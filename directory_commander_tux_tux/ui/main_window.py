@@ -1063,6 +1063,12 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.hover_enabled = self.config["hover_info"]
             view.hover_card.dismiss()
 
+    def _set_singleclick(self, value: str) -> None:
+        self.config["single_click"] = _turn(value, self.config.get("single_click") is True)
+        for view in self.all_views():
+            view.set_single_click(self.config["single_click"])
+        self._update_menu_checks()
+
     def _set_applogo(self, value: str) -> None:
         self.config["show_app_icon"] = _turn(value, bool(self.config.get("show_app_icon", True)))
         self._apply_app_logo_visibility()
@@ -1754,6 +1760,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set NAVLOCK=Toggle": lambda: self.nav_lock,
             "Set HOVERINFO=Toggle": lambda: bool(self.config.get("hover_info", True)),
             "Set APPLOGO=Toggle": lambda: bool(self.config.get("show_app_icon", True)),
+            "Set SINGLECLICK=Toggle": lambda: self.config.get("single_click") is True,
         })
         for size in THUMB_SIZES:
             states[f"Set THUMBNAILSIZE={size}"] = (lambda s=size: self._thumbnail_size() == s)

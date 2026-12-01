@@ -9,7 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMenu, QToolButton
 
 from directory_commander_tux_tux.core import fsops, windows_shell
-from directory_commander_tux_tux.core.config import CONFIG_VERSION, THEME_TOGGLE_COMMAND, Config
+from directory_commander_tux_tux.core.config import CONFIG_VERSION, DEFAULT_TOOLBAR, SINGLE_CLICK_COMMAND, THEME_TOGGLE_COMMAND, VIEW_MODES_COMMAND, Config
 from directory_commander_tux_tux.core.windows_shell import ShellItem
 from directory_commander_tux_tux.ui import theme
 from directory_commander_tux_tux.ui.dialogs import PreferencesDialog
@@ -118,13 +118,33 @@ def test_theme_button_from_following_the_desktop(window, monkeypatch):
     assert window.config["theme"] == "dark"
 
 
-@pytest.mark.parametrize("stored,expected_extra", [([{"label": "Mío", "commands": ["Go UP"], "children": []}], 9), ([{"label": "x", "commands": [THEME_TOGGLE_COMMAND]}], 8)])
+@pytest.mark.parametrize("stored,expected_extra", [([{"label": "Mío", "commands": ["Go UP"], "children": []}], 10), ([{"label": "x", "commands": [THEME_TOGGLE_COMMAND]}], 9)])
 def test_old_configuration_gets_the_theme_button(tmp_path, stored, expected_extra):
-    # Los botones de metadatos, de la terminal, de comparar y de los marcos también se añaden a las barras anteriores a la v6.
+    # Los botones de metadatos, de la terminal, de comparar, de los marcos y de abrir con un clic también se añaden a las barras anteriores a la v6.
     (tmp_path / "config.json").write_text(json.dumps({"config_version": 3, "toolbar": stored}), encoding="utf-8")
     config = Config(str(tmp_path))
     assert config["config_version"] == CONFIG_VERSION and len(config["toolbar"]) == len(stored) + expected_extra
     assert sum(THEME_TOGGLE_COMMAND in (item.get("commands") or []) for item in config["toolbar"]) == 1
+
+
+def test_the_single_click_button_comes_right_after_the_view_modes_one(tmp_path):
+    commands = [item.get("commands") for item in DEFAULT_TOOLBAR]
+    assert commands.index([SINGLE_CLICK_COMMAND]) == commands.index([VIEW_MODES_COMMAND]) + 1
+    stored = [{"label": "Vistas", "commands": [VIEW_MODES_COMMAND]}, {"label": "Mío", "commands": ["Go UP"]}]
+    (tmp_path / "config.json").write_text(json.dumps({"config_version": 24, "toolbar": stored}), encoding="utf-8")
+    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[VIEW_MODES_COMMAND], [SINGLE_CLICK_COMMAND], ["Go UP"]]
+
+
+def test_the_single_click_button_turns_the_option_on_and_off(window):
+    action = next(a for a in window.toolbar.actions() if a.text() == "Abrir con un clic")
+    assert action.isCheckable() and not action.isChecked() and not window.source.details.single_click
+    window.toolbar.widgetForAction(action).click()
+    settle()
+    assert window.config["single_click"] is True and action.isChecked()
+    assert all(view.details.single_click and view.thumbs.single_click for view in window.all_views())
+    window.toolbar.widgetForAction(action).click()
+    settle()
+    assert window.config["single_click"] is False and not action.isChecked() and not window.source.details.single_click
 
 
 def test_button_removed_by_the_user_does_not_come_back(tmp_path):

@@ -53,6 +53,7 @@ _SHAPES = {
     "reselect": '<rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/><path d="M15 9a4 4 0 1 0 1 3"/>',
     "show": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700"/><path d="M4 18l6-5 3 3 3-3 4 4"/>',
     "slideshow": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M10 9v6l5-3z" fill="{c}"/>',
+    "singleclick": '<path d="M9 8l10 4.500-4 1.200 3.500 4.300-2 1.600-3.500-4.300-2.500 3z"/><path d="M5 3l1.500 2M3 8h2.500M9 2v2.500" stroke="{a}"/>',
     "cyclemodes": '<path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v16"/>',
     "detailsmode": '<path d="M4 6h16M4 12h16M4 18h16"/>',
     "listmode": '<path d="M4 7h7M4 12h7M4 17h7M14 7h6M14 12h6M14 17h6"/>',

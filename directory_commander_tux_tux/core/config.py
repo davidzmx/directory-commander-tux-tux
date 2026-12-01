@@ -11,7 +11,7 @@ from . import favorites
 from .i18n import AUTO, LANGUAGE_FOLDER, N_, tr
 from .pane_colors import DEFAULT_SCHEME, adopt_old_colors
 
-CONFIG_VERSION = 24
+CONFIG_VERSION = 25
 PORTABLE_MARKER = "portable.txt"
 VISIT_POINTS = 3
 
@@ -78,6 +78,8 @@ DISK_USAGE_COMMAND = "DiskUsage"
 OLD_SIZES_COMMAND = "GetSizes"
 OLD_SIZES_LABEL = "Tamaños de carpeta"
 IMAGE_VIEWER_COMMAND = "Show"
+SINGLE_CLICK_COMMAND = "Set SINGLECLICK=Toggle"
+VIEW_MODES_COMMAND = "Set VIEW=Cycle,List,Details,SmallIcons,LargeIcons,Tiles,Thumbnails"
 DEFAULT_TOOLBAR = [
     _btn(N_("Atrás"), "goback", "Go BACK", N_("Atrás (Alt+←)")),
     _btn(N_("Adelante"), "goforward", "Go FORWARD", N_("Adelante (Alt+→)")),
@@ -137,7 +139,7 @@ DEFAULT_TOOLBAR = [
         _item(N_("Abrir el visor"), "show", "Show"),
         _item(N_("Presentación a pantalla completa"), "slideshow", "Show SLIDESHOW FULLSCREEN"),
     ]),
-    _btn(N_("Modo de visualización"), "cyclemodes", "Set VIEW=Cycle,List,Details,SmallIcons,LargeIcons,Tiles,Thumbnails",
+    _btn(N_("Modo de visualización"), "cyclemodes", VIEW_MODES_COMMAND,
          N_("Cambiar de vista"), [
              _item(N_("Lista"), "listmode", "Set VIEW=List"),
              _item(N_("Detalles"), "detailsmode", "Set VIEW=Details"),
@@ -146,6 +148,7 @@ DEFAULT_TOOLBAR = [
              _item(N_("Mosaicos"), "tile", "Set VIEW=Tiles"),
              _item(N_("Miniaturas"), "thumbnails", "Set VIEW=Thumbnails"),
          ]),
+    _btn(N_("Abrir con un clic"), "singleclick", SINGLE_CLICK_COMMAND, N_("Abrir archivos y carpetas con un clic (y seleccionar con la marca + de su icono) o con doble clic")),
     _btn(N_("Vista dual"), "dualdisplay", "Set DUAL=Toggle", N_("Mostrar u ocultar el segundo panel")),
     _btn(N_("Panel de metadatos"), "metapane", METADATA_TOGGLE_COMMAND, N_("Mostrar u ocultar los metadatos (Ctrl+Mayús+M)")),
     _btn(N_("Panel de visualización"), "viewerpane", VIEWER_TOGGLE_COMMAND, N_("Mostrar u ocultar el visor (F3)")),
@@ -567,6 +570,16 @@ def _add_notes_button(stored: dict) -> None:
     toolbar.insert(len(toolbar) if theme_btn is None else theme_btn + 1, button)
 
 
+def _add_single_click_button(stored: dict) -> None:
+    """Detrás del botón de cambiar de vista, o al final si la barra no lo tiene."""
+    toolbar = stored.get("toolbar")
+    if not isinstance(toolbar, list) or any(_runs(item, SINGLE_CLICK_COMMAND) for item in toolbar):
+        return
+    button = next(json.loads(json.dumps(item)) for item in DEFAULT_TOOLBAR if _runs(item, SINGLE_CLICK_COMMAND))
+    views = next((position for position, item in enumerate(toolbar) if _runs(item, VIEW_MODES_COMMAND)), None)
+    toolbar.insert(len(toolbar) if views is None else views + 1, button)
+
+
 class Config:
     """Diccionario persistente. Un archivo dañado se aparta y no impide arrancar."""
 
@@ -647,6 +660,8 @@ class Config:
             _hide_video_orientation_buttons(stored)
         if version < 24:
             _add_notes_button(stored)
+        if version < 25:
+            _add_single_click_button(stored)
         if version < 17:
             stored.pop("find_window_geometry", None)  # era de otra forma de colocar el panel, con otras medidas
         if version < 15:
