@@ -89,3 +89,30 @@ def test_only_who_is_watching_now_is_told(app, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not watcher._users and not watcher._timer.isActive()
+
+
+def test_tree_drives_show_their_usage_like_linux_devices(app, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    from directory_commander_tux_tux.core.i18n import tr
+    from directory_commander_tux_tux.core.listing import Entry, format_size
+    from directory_commander_tux_tux.ui.folder_tree import USAGE_ROLE
+    gib = 2**30
+    fake = [Entry("Disco local (C:)", "C:\\", True, dir_size=100 * gib, free_space=25 * gib, is_drive=True, filesystem="NTFS", drive_kind="ssd"),
+            Entry("Unidad de red (Z:)", "Z:\\", True, is_drive=True)]  # de red: no se le pregunta el espacio
+    monkeypatch.setattr(drives, "list_drives", lambda with_details=True: fake)
+    tree = FolderTree()
+    tree._load(tree.root_item)
+    assert wait_until(lambda: tree.root_item.childCount() == 2)
+    local, network = tree.root_item.child(0), tree.root_item.child(1)
+    assert local.data(0, USAGE_ROLE) == 0.75 and network.data(0, USAGE_ROLE) is None
+    tip = local.data(0, Qt.ItemDataRole.ToolTipRole).splitlines()
+    assert tip[:3] == ["Disco local (C:)", "C:\\ · NTFS", drives.DRIVE_GROUPS["ssd"][1]]
+    assert tip[3:] == [tr("Tamaño: {total}", total=format_size(100 * gib)), tr("Ocupado: {used} ({percent} %)", used=format_size(75 * gib), percent=75),
+                       tr("Libre: {free} ({percent} %)", free=format_size(25 * gib), percent=25)]
+    # Al cambiar el espacio libre, la barra y la descripción se actualizan sin volver a leer las unidades.
+    loads = []
+    monkeypatch.setattr(tree, "_load", lambda item, then=None: loads.append(item))
+    drive_watch.watcher().changed.emit({"C:\\": (100 * gib, 50 * gib), "Z:\\": None})
+    assert loads == [] and local.data(0, USAGE_ROLE) == 0.5 and "50 %" in local.data(0, Qt.ItemDataRole.ToolTipRole)
+    tree.dispose()

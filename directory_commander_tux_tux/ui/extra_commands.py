@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
                                QLabel, QMenu, QMessageBox, QSizePolicy, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
-from ..core import archive, favorites, frequent, fsops, remote, settings_io
+from ..core import archive, favorites, folder_formats, frequent, fsops, remote, settings_io
 from ..core.fsops import Collision, OpResult
 from ..core.listing import COMPUTER_PATH, path_states, listing_text, location_label
 from . import image_ops, sftp, theme
@@ -106,6 +106,36 @@ class ExtraCommands:
         wanted = _turn(value, descending)
         header.setSortIndicator(header.sortIndicatorSection(),
                                 Qt.SortOrder.DescendingOrder if wanted else Qt.SortOrder.AscendingOrder)
+
+    def _set_folderformat(self, value: str) -> None:
+        """menu, forget, type (el de esta carpeta), type:images, forgettype:images…"""
+        view, word = self.source, value.strip().lower()
+        action, _sep, kind = word.partition(":")
+        if action == "menu":
+            menu = QMenu(self)
+            view.fill_format_menu(menu)
+            menu.exec(self.cursor().pos())
+        elif action == "forget":
+            view.forget_folder_format()
+        elif action in ("type", "forgettype"):
+            kind = kind or (view.folder_kind() or "")
+            if kind not in folder_formats.FOLDER_TYPES:
+                raise ValueError(tr("Tipo de carpeta desconocido: {value}", value=kind or value))
+            view.save_type_format(kind) if action == "type" else view.forget_type_format(kind)
+        else:
+            raise ValueError(tr("Opción desconocida: {value}", value=value))
+
+    def _set_columns(self, value: str) -> None:
+        """auto, o las que se ven además del nombre: size,type,modified,attrs."""
+        word = value.strip().lower()
+        if word == "auto":
+            self.source.set_chosen_columns(None)
+            return
+        keys = [key.strip() for key in word.split(",") if key.strip()]
+        unknown = [key for key in keys if key not in folder_formats.OPTIONAL_COLUMNS]
+        if unknown:
+            raise ValueError(tr("Columna desconocida: {value}", value=", ".join(unknown)))
+        self.source.set_chosen_columns(keys)
 
     def _set_statusbar(self, value: str) -> None:
         for view in self.all_views():

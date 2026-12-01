@@ -450,7 +450,7 @@ def test_each_folder_keeps_its_view_and_order(window, tree):
     sub = os.path.join(str(left), "subcarpeta")
     window.run_command("Set VIEW=Thumbnails")
     window.run_command("Set SORTBY=size")
-    assert window.config["folder_views"][str(left)] == ["thumbnails", "size", False]
+    assert window.config["folder_views"][str(left)] == {"view": "thumbnails", "sort": "size", "reverse": False}
     view.navigate(sub)
     assert view.view_mode == "thumbnails"  # sin nada recordado, sigue como estaba la pestaña
     window.run_command("Set VIEW=Details")
@@ -464,7 +464,7 @@ def test_each_folder_keeps_its_view_and_order(window, tree):
     assert wait_until(lambda: other.path == str(left)) and window.source is other
     assert other.view_mode == "thumbnails"
     window.run_command("Set VIEW=List")
-    assert other.view_mode == "list" and view.view_mode == "thumbnails" and window.config["folder_views"][str(left)][0] == "list"
+    assert other.view_mode == "list" and view.view_mode == "thumbnails" and window.config["folder_views"][str(left)]["view"] == "list"
 
 
 def test_folder_views_can_be_turned_off(window, tree):

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QApplication,
                                QStyleOptionViewItem, QStyledItemDelegate, QTableView, QToolButton, QToolTip, QVBoxLayout,
                                QWidget)
 
-from ..core import archive, fsops, git_tools, remote
+from ..core import archive, folder_formats, fsops, git_tools, remote
 from ..core.config import THUMB_SIZES
 from ..core.bar_buttons import PATH
 from ..core.drives import list_drives
@@ -1712,6 +1712,12 @@ class FileView(QWidget):
         self._mode_before_results = ""
         # La vista y el orden de cada carpeta: un diccionario compartido por todos los paneles (el de la configuración), o None si no se recuerdan.
         self.folder_views: dict | None = None
+        # El formato de cada tipo de carpeta (fotos, música…), también compartido; None si no se usan.
+        self.folder_type_formats: dict | None = None
+        self.chosen_columns: set[str] | None = None  # las columnas elegidas; None: las que quepan en el panel
+        self.folder_format_source = ""  # de dónde salió el formato de la carpeta: "folder", un tipo de carpeta o nada
+        self._type_format_pending = False  # el tipo se sabe al leer la carpeta
+        self._custom_widths = False  # los anchos se cambiaron a mano en esta carpeta: van en su formato
         self.git_program = ""  # el configurado; vacío, el que haya en el sistema
         self._applying_folder_view = False
         self.setProperty("role", "single")
@@ -1853,6 +1859,7 @@ class FileView(QWidget):
         self.details.selectionModel().selectionChanged.connect(self._selection_changed)
         self.model.loadFinished.connect(self._load_finished)
         self.details.horizontalHeader().sortIndicatorChanged.connect(lambda *_args: self.remember_folder_view())
+        self.details.horizontalHeader().sectionMoved.connect(lambda *_args: self.remember_folder_view())
         self.model.renameFailed.connect(lambda msg: self.loadFailed.emit(self, msg))
         self.model.renamed.connect(self.renamed)
         self.model.sizesChanged.connect(self._update_status)
@@ -1972,6 +1979,11 @@ class FileView(QWidget):
             self._fit_name()
         if by_hand:
             self.columnsResized.emit(self.column_widths())
+            # Para el formato de la carpeta hace falta además el ratón sobre la cabecera: con el botón pulsado en otro sitio,
+            # como al arrastrar el separador de los paneles, Qt también cambia anchos, y eso no lo ha elegido nadie.
+            if self.details.horizontalHeader().underMouse():
+                self._custom_widths = True
+                self.remember_folder_view()
 
     def column_widths(self) -> dict[str, int]:
         """Las de las columnas que se ven; el nombre, solo si se cambió a mano."""
@@ -1998,9 +2010,38 @@ class FileView(QWidget):
 
     def _header_menu(self, position: QPoint) -> None:
         menu = QMenu(self)
+        self.fill_columns_menu(menu)
+        menu.addSeparator()
         menu.addAction(tr("Ajustar el nombre al ancho del panel"), self.fit_name_to_pane).setEnabled(self._name_manual)
         menu.addAction(tr("Ajustar cada columna a su contenido"), self._fit_all_columns)
+        menu.addSeparator()
+        self.fill_format_menu(menu.addMenu(themed("detailsmode"), tr("Formato de carpeta")))
         menu.exec(self.details.horizontalHeader().mapToGlobal(position))
+
+    def fill_columns_menu(self, menu: QMenu) -> None:
+        """Qué columnas se ven. Elegirlas es parte del formato de la carpeta."""
+        fixed = not self._formattable(self.path)  # «Este equipo» y los resultados tienen sus propias columnas
+        auto = menu.addAction(tr("Columnas según el ancho del panel"), lambda: self.set_chosen_columns(None))
+        auto.setCheckable(True)
+        auto.setChecked(self.chosen_columns is None)
+        auto.setEnabled(not fixed)
+        labels = dict(COLUMNS)
+        for key in folder_formats.OPTIONAL_COLUMNS:
+            shown = not self.details.isColumnHidden(COLUMN_INDEX[key])
+            action = menu.addAction(labels[key], lambda k=key, s=shown: self._toggle_column(k, not s))
+            action.setCheckable(True)
+            action.setChecked(shown)
+            action.setEnabled(not fixed)
+
+    def _toggle_column(self, key: str, show: bool) -> None:
+        shown = {k for k in folder_formats.OPTIONAL_COLUMNS if not self.details.isColumnHidden(COLUMN_INDEX[k])}
+        self.set_chosen_columns(shown | {key} if show else shown - {key})
+
+    def set_chosen_columns(self, columns) -> None:
+        """Las columnas que se ven además del nombre, o None para que dependan del ancho del panel."""
+        self.chosen_columns = None if columns is None else {key for key in columns if key in folder_formats.OPTIONAL_COLUMNS}
+        self._apply_columns()
+        self.remember_folder_view()
 
     def _fit_all_columns(self) -> None:
         self._setting_widths = True
@@ -2195,25 +2236,138 @@ class FileView(QWidget):
             self.model.set_git_marks(enabled)
             self._read_git_states()
 
-    # --- vista y orden de cada carpeta ---
+    # --- formato de cada carpeta: vista, orden y columnas ---
+    @staticmethod
+    def _formattable(path: str) -> bool:
+        return bool(path) and path != COMPUTER_PATH and not is_results(path)
+
     def _remembers(self, path: str) -> bool:
-        return self.folder_views is not None and bool(path) and path != COMPUTER_PATH and not is_results(path)
+        return self.folder_views is not None and self._formattable(path)
 
     def _apply_folder_view(self, path: str) -> None:
-        """Al entrar en una carpeta, la vista y el orden que se eligieron en ella. Una carpeta sin nada guardado sigue como estaba la pestaña."""
-        saved = self.folder_views.get(path) if self._remembers(path) else None
-        if not (isinstance(saved, list) and len(saved) == 3):
-            return
-        mode, column, reverse = saved
+        """Al entrar en una carpeta, su formato. Sin él, el de su tipo, que se sabe al leerla.
+        Si tampoco hay, la carpeta sigue como estaba la pestaña."""
+        self.folder_format_source = ""
+        self._custom_widths = False
+        saved = folder_formats.normalize(self.folder_views.get(path)) if self._remembers(path) else None
+        if saved:
+            self.apply_format(saved)
+            self.folder_format_source = "folder"
+        self._type_format_pending = not saved and self.folder_type_formats is not None and self._formattable(path)
+
+    def apply_format(self, fmt: dict) -> None:
+        """Lo que diga el formato; lo que no diga, se queda como está."""
+        header = self.details.horizontalHeader()
         self._applying_folder_view = True
         try:
+            mode = fmt.get("view")
             if mode in ItemsView.MODES or mode == "details":
                 self.set_view_mode(mode)
-            if column in COLUMN_INDEX:
-                order = Qt.SortOrder.DescendingOrder if reverse else Qt.SortOrder.AscendingOrder
-                self.details.horizontalHeader().setSortIndicator(COLUMN_INDEX[column], order)
+            if fmt.get("sort") in COLUMN_INDEX:
+                order = Qt.SortOrder.DescendingOrder if fmt.get("reverse") else Qt.SortOrder.AscendingOrder
+                header.setSortIndicator(COLUMN_INDEX[fmt["sort"]], order)
+            if "columns" in fmt:
+                self.chosen_columns = set(fmt["columns"])
+            if "order" in fmt:
+                self._set_column_order(fmt["order"])
+            if "widths" in fmt:
+                self.set_column_widths(fmt["widths"])
+                self._custom_widths = True
         finally:
             self._applying_folder_view = False
+        self._apply_columns()
+
+    def column_order(self) -> list[str]:
+        header = self.details.horizontalHeader()
+        return [COLUMNS[header.logicalIndex(position)][0] for position in range(header.count())]
+
+    def _set_column_order(self, order: list[str]) -> None:
+        header = self.details.horizontalHeader()
+        for position, key in enumerate(key for key in order if key in COLUMN_INDEX):
+            current = header.visualIndex(COLUMN_INDEX[key])
+            if current != position:
+                header.moveSection(current, position)
+
+    def current_format(self) -> dict:
+        """Cómo se ve ahora la carpeta, para guardarlo."""
+        header = self.details.horizontalHeader()
+        section = header.sortIndicatorSection()
+        fmt = {"view": self.view_mode, "sort": COLUMNS[section][0] if 0 <= section < len(COLUMNS) else "name",
+               "reverse": header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder}
+        if self.chosen_columns is not None:
+            fmt["columns"] = [key for key in folder_formats.OPTIONAL_COLUMNS if key in self.chosen_columns]
+        order = self.column_order()
+        if order != [key for key, _label in COLUMNS]:
+            fmt["order"] = order
+        if self._custom_widths:
+            fmt["widths"] = self.column_widths()
+        return fmt
+
+    def folder_kind(self) -> str | None:
+        """Imágenes, música, vídeos o documentos, según lo que hay en la carpeta."""
+        if not self._formattable(self.path):
+            return None
+        return folder_formats.folder_type(entry.extension for entry in self.model.entries if not entry.is_dir)
+
+    def _apply_type_format(self) -> None:
+        kind = self.folder_kind() if self.folder_type_formats is not None else None
+        fmt = folder_formats.normalize(self.folder_type_formats.get(kind)) if kind else None
+        if fmt:
+            self.apply_format(fmt)
+            self.folder_format_source = kind
+
+    def forget_folder_format(self) -> None:
+        """La carpeta vuelve a verse con el formato de su tipo, si lo hay."""
+        if self.folder_views is not None:
+            self.folder_views.pop(self.path, None)
+        self.folder_format_source = ""
+        self._apply_type_format()
+
+    def save_type_format(self, kind: str) -> None:
+        """Lo que se ve ahora será el formato de todas las carpetas de este tipo que no tengan uno propio."""
+        if self.folder_type_formats is not None and kind in folder_formats.FOLDER_TYPES:
+            self.folder_type_formats[kind] = self.current_format()
+
+    def forget_type_format(self, kind: str) -> None:
+        if self.folder_type_formats is not None:
+            self.folder_type_formats.pop(kind, None)
+        if self.folder_format_source == kind:
+            self.folder_format_source = ""
+
+    def format_summary(self) -> str:
+        """De dónde sale el formato con que se ve la carpeta."""
+        labels, source = folder_formats.FOLDER_TYPES, self.folder_format_source
+        if source == "folder":
+            own = folder_formats.normalize((self.folder_views or {}).get(self.path))
+            return tr("Esta carpeta tiene su propio formato: {format}", format=folder_formats.describe(own))
+        if source in labels:
+            return tr("Formato de las carpetas de {kind}", kind=labels[source].lower())
+        return tr("Esta carpeta no tiene formato: se ve como la pestaña")
+
+    def fill_format_menu(self, menu: QMenu) -> None:
+        """El formato de la carpeta: de dónde sale, olvidarlo y usarlo para las de su tipo."""
+        labels = folder_formats.FOLDER_TYPES
+        kind = self.folder_kind()
+        menu.addAction(self.format_summary()).setEnabled(False)
+        menu.addSeparator()
+        forget = menu.addAction(tr("Olvidar el formato de esta carpeta"), self.forget_folder_format)
+        forget.setEnabled(self.folder_format_source == "folder")
+        types_on = self.folder_type_formats is not None and self._formattable(self.path)
+        if kind is not None:
+            menu.addAction(tr("Usar este formato en todas las carpetas de {kind}", kind=labels[kind].lower()),
+                           lambda: self.save_type_format(kind)).setEnabled(types_on)
+        use = menu.addMenu(tr("Usar este formato en las carpetas de"))
+        use.setEnabled(types_on)
+        drop = menu.addMenu(tr("Olvidar el formato de las carpetas de"))
+        stored = self.folder_type_formats or {}
+        for key, label in labels.items():
+            action = use.addAction(label, lambda k=key: self.save_type_format(k))
+            action.setCheckable(True)
+            action.setChecked(key in stored)
+            if key in stored:
+                described = folder_formats.describe(folder_formats.normalize(stored[key]))
+                drop.addAction(f"{label} ({described})", lambda k=key: self.forget_type_format(k))
+        drop.setEnabled(bool(drop.actions()))
 
     def set_default_sort(self, column: str, reverse: bool = False) -> None:
         """El orden con que empieza la pestaña. Una carpeta con su orden recordado lo sigue usando."""
@@ -2225,14 +2379,12 @@ class FileView(QWidget):
             self._applying_folder_view = False
 
     def remember_folder_view(self) -> None:
-        """Lo que se acaba de elegir en esta carpeta. Las últimas se conservan; las más antiguas se olvidan."""
+        """Lo que se acaba de elegir en esta carpeta pasa a ser su formato. Las últimas se conservan; las más antiguas se olvidan."""
         if self._applying_folder_view or not self._remembers(self.path):
             return
-        header = self.details.horizontalHeader()
-        value = [self.view_mode, COLUMNS[header.sortIndicatorSection()][0] if 0 <= header.sortIndicatorSection() < len(COLUMNS) else "name",
-                 header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder]
         self.folder_views.pop(self.path, None)
-        self.folder_views[self.path] = value
+        self.folder_views[self.path] = self.current_format()
+        self.folder_format_source = "folder"
         while len(self.folder_views) > MAX_FOLDER_VIEWS:
             del self.folder_views[next(iter(self.folder_views))]
 
@@ -2487,9 +2639,12 @@ class FileView(QWidget):
                 used -= column_width
         else:
             hidden = {"free", "used", "filesystem"} | ({"attrs", "type"} if is_results(self.path) else {"location"})
-            for limit, key in ((440, "attrs"), (360, "type")):
-                if width < limit:
-                    hidden.add(key)
+            if self.chosen_columns is not None and not is_results(self.path):  # las elegidas se ven aunque el panel sea estrecho
+                hidden |= {key for key in folder_formats.OPTIONAL_COLUMNS if key not in self.chosen_columns}
+            else:
+                for limit, key in ((440, "attrs"), (360, "type")):
+                    if width < limit:
+                        hidden.add(key)
         if computer != self._computer_columns:
             self._computer_columns = computer
             self.details.setColumnWidth(COLUMN_INDEX["type"], 190 if computer else 92)
@@ -2570,6 +2725,9 @@ class FileView(QWidget):
             self.status.show_message(f"⚠ {error}")
             self.loadFailed.emit(self, error)
             return
+        if self._type_format_pending:
+            self._type_format_pending = False
+            self._apply_type_format()
         self._read_git_states()
         self._find_after_load()
         if self._focus_after_load:

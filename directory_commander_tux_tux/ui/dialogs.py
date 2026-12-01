@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import bar_buttons, fsops, i18n, pane_colors, shells, styles
-from ..core.config import GENERATION_MARK_KINDS, THUMB_SIZES, config_dir
+from ..core.config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, clamp_setting, config_dir
 from ..core.exiftool import find_exiftool
 from ..core.media_info import find_tool
 from ..core.i18n import tr
@@ -174,6 +174,10 @@ class PreferencesDialog(QDialog):
         self.remember_folder_views = QCheckBox(tr("Recordar la vista y el orden de cada carpeta"))
         self.remember_folder_views.setToolTip(tr("Al volver a una carpeta se ve como la dejaste. Una carpeta sin nada recordado sigue la vista de la pestaña"))
         self.remember_folder_views.setChecked(config.get("remember_folder_views") is not False)
+        self.folder_type_formats = QCheckBox(tr("Usar un formato según el tipo de carpeta: imágenes, música, vídeos o documentos"))
+        self.folder_type_formats.setToolTip(tr("Una carpeta sin formato propio se ve como las de su tipo. El formato de cada tipo se elige "
+                                               "con clic derecho en la lista → Formato de carpeta"))
+        self.folder_type_formats.setChecked(config.get("folder_type_formats_on") is not False)
         self.verify_copies = QCheckBox(tr("Comprobar cada copia comparándola con el original (más lento)"))
         self.verify_copies.setToolTip(tr("Al terminar cada archivo se vuelve a leer del disco y se compara su hash con el del original. Si no son iguales, "
                                          "la copia se descarta y, al mover, el original se conserva. Para una sola copia, «Copiar a destino y comprobar la copia» "
@@ -197,6 +201,24 @@ class PreferencesDialog(QDialog):
         for key, (_size, label) in HOVER_PREVIEW_SIZES.items():
             self.hover_preview_size.addItem(tr(label), key)
         self.hover_preview_size.setCurrentIndex(max(0, self.hover_preview_size.findData(config.get("hover_preview_size", "standard"))))
+        self.hover_animate = QCheckBox(tr("Mover los GIF animados en la vista previa al pasar el ratón"))
+        self.hover_animate.setChecked(config.get("hover_animate") is not False)
+        self.hover_animation_mb = QSpinBox()
+        self.hover_animation_mb.setRange(*HOVER_ANIMATION_MB)
+        self.hover_animation_mb.setSingleStep(8)
+        self.hover_animation_mb.setSuffix(" MB")
+        self.hover_animation_mb.setValue(clamp_setting(config.get("hover_animation_mb"), HOVER_ANIMATION_MB, 48))
+        self.hover_animation_mb.setToolTip(tr("Los fotogramas se guardan ya al tamaño de la vista previa. Un GIF largo que no quepa se reproduce "
+                                              "solo hasta donde llegue: con la vista previa muy grande o a tamaño real puede hacer falta más"))
+        self.hover_animations_kept = QSpinBox()
+        self.hover_animations_kept.setRange(*HOVER_ANIMATIONS_KEPT)
+        self.hover_animations_kept.setValue(clamp_setting(config.get("hover_animations_kept"), HOVER_ANIMATIONS_KEPT, 4))
+        self.hover_animations_kept.setSpecialValueText(tr("Ninguna"))
+        self.hover_animations_kept.setToolTip(tr("Las últimas que se han visto: al volver a pasar el ratón se mueven al momento, sin volver a leerlas. "
+                                                 "Cada una ocupa, como mucho, la memoria de arriba"))
+        for spin in (self.hover_animation_mb, self.hover_animations_kept):
+            spin.setEnabled(self.hover_animate.isChecked())
+            self.hover_animate.toggled.connect(spin.setEnabled)
         self.level_colors = QCheckBox(tr("Mostrar en otro color los niveles de las carpetas desplegadas"))
         self.level_colors.setChecked(config.get("tree_level_colors", True))
         self.open_images = QComboBox()
@@ -316,6 +338,7 @@ class PreferencesDialog(QDialog):
         sort_row.addWidget(self.default_sort_reverse)
         in_list.addRow(tr("Orden al abrir una pestaña:"), sort_row)
         in_list.addRow(self.remember_folder_views)
+        in_list.addRow(self.folder_type_formats)
         in_thumbnails.addRow(tr("Tamaño:"), self.thumbnail_size)
         in_thumbnails.addRow(tr("De los vídeos:"), self.video_thumbnails)
         in_thumbnails.addRow(self.folder_previews)
@@ -326,6 +349,9 @@ class PreferencesDialog(QDialog):
         browsing.addRow(self.resort_on_change)
         browsing.addRow(self.hover_info)
         browsing.addRow(tr("Tamaño de la vista previa al pasar el ratón:"), self.hover_preview_size)
+        browsing.addRow(self.hover_animate)
+        browsing.addRow(tr("Memoria para cada animación:"), self.hover_animation_mb)
+        browsing.addRow(tr("Animaciones que se recuerdan:"), self.hover_animations_kept)
         opening.addRow(tr("Abrir las imágenes con:"), self.open_images)
         opening.addRow(tr("Abrir los vídeos con:"), self.open_videos)
         opening.addRow(tr("Abrir los Markdown con:"), self.open_markdown)
@@ -676,6 +702,7 @@ class PreferencesDialog(QDialog):
         config["show_generation_marks"] = self.generation_marks.isChecked()
         config["generation_mark_kinds"] = self.generation_kinds.currentData()
         config["remember_folder_views"] = self.remember_folder_views.isChecked()
+        config["folder_type_formats_on"] = self.folder_type_formats.isChecked()
         config["default_sort"] = self.default_sort.currentData()
         config["default_sort_reverse"] = self.default_sort_reverse.isChecked()
         config["single_click"] = self.single_click.isChecked()
@@ -683,6 +710,9 @@ class PreferencesDialog(QDialog):
         config["resort_on_change"] = self.resort_on_change.isChecked()
         config["hover_info"] = self.hover_info.isChecked()
         config["hover_preview_size"] = self.hover_preview_size.currentData()
+        config["hover_animate"] = self.hover_animate.isChecked()
+        config["hover_animation_mb"] = self.hover_animation_mb.value()
+        config["hover_animations_kept"] = self.hover_animations_kept.value()
         config["open_images"] = self.open_images.currentData()
         config["open_videos"] = self.open_videos.currentData()
         config["open_archives"] = self.open_archives.currentData()

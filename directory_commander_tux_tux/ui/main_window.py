@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog
 
 from .. import APP_NAME, REPO_URL, __version__
 from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, shells, styles, tab_settings, windows_shell
-from ..core.config import COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, STYLE_RENAMES, THUMB_SIZES, VIDEO_THUMBNAILS, Config
+from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
+                           VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
 from ..core import media_info
 from ..core.media_info import VIDEO_EXTENSIONS
@@ -123,6 +124,7 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Fechas relativas"), None, None, "Set FRIENDLYDATES=normal", False),
     (N_("&Ver"), N_("Fechas completas"), None, None, "Set FRIENDLYDATES=off", False),
     (N_("&Ver"), N_("Ordenar por…"), None, None, "Set SORTBY=sortlist", False),
+    (N_("&Ver"), N_("Formato de carpeta…"), "detailsmode", None, "Set FOLDERFORMAT=menu", False),
     (N_("&Ver"), N_("Bloqueo de navegación"), None, None, "Set NAVLOCK=Toggle", False),
     (N_("&Ver"), N_("Calcular tamaños de carpetas"), "getsizes", "Ctrl+Shift+Z", "GetSizes", True),
     (N_("&Ir"), N_("Atrás"), "goback", "Alt+Left", "Go BACK", False),
@@ -2289,6 +2291,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.folderOpened.connect(lambda _view, path: self._award("double_click", path))
         view.hover_card.ffmpeg_dir = self.config.get("ffmpeg_dir", "")
         view.hover_card.preview_size = self.config.get("hover_preview_size", "standard")
+        self._apply_hover_animation(view)
         view.set_full_row(bool(self.config.get("full_row_select", False)))
         view.set_single_click(self.config.get("single_click") is True)
         view.set_resort_on_change(self.config.get("resort_on_change") is True)
@@ -2726,7 +2729,17 @@ class MainWindow(ExtraCommands, QMainWindow):
         kinds = self.config.get("generation_mark_kinds", "both")
         view.set_generation_marks(self.config.get("show_generation_marks") is True, kinds if kinds in GENERATION_MARK_KINDS else "both")
         view.folder_views = self.config.setdefault_dict("folder_views") if self.config.get("remember_folder_views") is not False else None
+        view.folder_type_formats = self.config.setdefault_dict("folder_type_formats") if self.config.get("folder_type_formats_on") is not False else None
         view.set_git_marks(self.config.get("git_marks") is not False, self.config.get("git_program", ""))
+
+    def _apply_hover_animation(self, view) -> None:
+        """Si los GIF se mueven en la vista previa al pasar el ratón, y cuánta memoria pueden usar."""
+        card = view.hover_card
+        card.animate = self.config.get("hover_animate") is not False
+        card.animation_mb = clamp_setting(self.config.get("hover_animation_mb"), HOVER_ANIMATION_MB, 48)
+        card.animations_kept = clamp_setting(self.config.get("hover_animations_kept"), HOVER_ANIMATIONS_KEPT, 4)
+        if not card.animate:
+            card.animation.clear()
 
     def _remember_columns(self, widths: dict) -> None:
         """Las pestañas que se abran después las usan. Las de las columnas que no se ven en este panel se conservan."""
@@ -4439,6 +4452,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.hover_enabled = bool(self.config.get("hover_info", True))
             view.hover_card.ffmpeg_dir = self.config.get("ffmpeg_dir", "")
             view.hover_card.preview_size = self.config.get("hover_preview_size", "standard")
+            self._apply_hover_animation(view)
             view.model.remote_previews = sftp.previews(self.config)
             view.set_single_click(self.config.get("single_click") is True)
             view.set_resort_on_change(self.config.get("resort_on_change") is True)
@@ -5027,6 +5041,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         reverse = self._add_command(order, tr("Invertir el orden"), "Set SORTREVERSE=Toggle")
         reverse.setCheckable(True)
         reverse.setChecked(descending)
+        view.fill_columns_menu(menu.addMenu(tr("Columnas")))
+        view.fill_format_menu(menu.addMenu(themed("detailsmode"), tr("Formato de carpeta")))
         flat = add(tr("Vista plana"), "Set FLATVIEW=Toggle", local, "flat")
         flat.setCheckable(True)
         flat.setChecked(view.flat)

@@ -30,6 +30,7 @@ LOADED_ROLE = Qt.ItemDataRole.UserRole + 1
 DEVICE_ROLE = Qt.ItemDataRole.UserRole + 2  # el dispositivo (/dev/…) de un elemento de «Dispositivos»
 ICON_KEY_ROLE = Qt.ItemDataRole.UserRole + 4  # de qué es el icono que lleva: no se vuelve a poner si no cambia
 USAGE_ROLE = Qt.ItemDataRole.UserRole + 3  # la parte ocupada de un dispositivo montado, de 0 a 1
+DRIVE_ROLE = Qt.ItemDataRole.UserRole + 5  # de una unidad de Windows: (sistema de archivos, tipo), para rehacer su descripción
 USAGE_BAR_HEIGHT = 4
 DISK_FULL = 0.9
 SUBFOLDER_CHECK_LIMIT = 400   # a partir de aquí se supone que tiene subcarpetas, sin comprobarlo
@@ -65,6 +66,12 @@ def usage_tooltip(name: str, lines: list[str], total: int | None, free: int | No
             rows.append(tr("Ocupado: {used} ({percent} %)", used=format_size(total - free), percent=round((total - free) * 100 / total)))
             rows.append(tr("Libre: {free} ({percent} %)", free=format_size(free), percent=round(free * 100 / total)))
     return "\n".join(rows)
+
+
+def drive_tooltip(label: str, path: str, filesystem: str, kind: str, total: int | None, free: int | None) -> str:
+    """La de una unidad de Windows, como la de un dispositivo en Linux: dónde está, qué es y cuánto ocupa."""
+    lines = [path + (f" · {filesystem}" if filesystem else "")] + ([kind] if kind else [])
+    return usage_tooltip(label, lines, total, free)
 
 
 def device_tooltip(device: storage.Device) -> str:
@@ -168,12 +175,14 @@ def _has_subfolder(path: str, show_hidden: bool) -> bool:
     return False
 
 
-def _read_children(path: str, show_hidden: bool, sink) -> list[tuple[str, str, bool, bool]]:
-    """Subcarpetas de `path` como (etiqueta, ruta, tiene subcarpetas, es unidad)."""
+def _read_children(path: str, show_hidden: bool, sink) -> list[tuple]:
+    """Subcarpetas de `path` como (etiqueta, ruta, tiene subcarpetas, es unidad). Las unidades llevan además
+    (sistema de archivos, tipo, total, libre), para su descripción y su barra de ocupación."""
     if path == COMPUTER_PATH:
         from ..core.drives import list_drives
 
-        return [(drive.name, drive.path, True, True) for drive in list_drives(with_details=False)]
+        return [(drive.name, drive.path, True, True, (drive.filesystem, drive.type_label if drive.drive_kind else "", drive.dir_size, drive.free_space))
+                for drive in list_drives()]
     entries = list_dir(path, show_hidden, is_cancelled=lambda: sink.is_cancelled)
     folders = sorted((e for e in entries if e.is_dir), key=lambda e: e.natkey)
     rows = []
@@ -354,13 +363,25 @@ class FolderTree(QTreeWidget):
                 item.setDisabled(node["path"] != COMPUTER_PATH and not os.path.isdir(node["path"]))
 
     def _drives_changed(self, found: dict) -> None:
-        """Una unidad conectada o quitada, como un USB: «Este equipo» se vuelve a leer, si ya estaba leído."""
+        """Una unidad conectada o quitada, como un USB: «Este equipo» se vuelve a leer, si ya estaba leído.
+        Si solo ha cambiado el espacio libre, se actualizan su barra y su descripción."""
         root = getattr(self, "root_item", None)
         if self._disposed or root is None or not root.data(0, LOADED_ROLE):
             return
-        shown = {os.path.normcase(root.child(row).data(0, PATH_ROLE)) for row in range(root.childCount())}
-        if shown != {os.path.normcase(path) for path in found}:
+        shown = {os.path.normcase(root.child(row).data(0, PATH_ROLE)): root.child(row) for row in range(root.childCount())}
+        space = {os.path.normcase(path): value for path, value in found.items()}
+        if set(shown) != set(space):
             self._load(root)
+            return
+        for key, child in shown.items():
+            if space[key] is not None:
+                self._show_drive_usage(child, *space[key])
+
+    @staticmethod
+    def _show_drive_usage(item: QTreeWidgetItem, total: int | None, free: int | None) -> None:
+        filesystem, kind = item.data(0, DRIVE_ROLE) or ("", "")
+        _update(item, USAGE_ROLE, round((total - free) / total, 3) if total and free is not None else None)
+        _update(item, Qt.ItemDataRole.ToolTipRole, drive_tooltip(item.text(0), item.data(0, PATH_ROLE), filesystem, kind, total, free))
 
     def set_show_hidden(self, show_hidden: bool) -> None:
         if show_hidden == self.show_hidden:
@@ -419,7 +440,7 @@ class FolderTree(QTreeWidget):
             if os.path.normcase(item.child(position).data(0, PATH_ROLE)) not in wanted:
                 item.takeChild(position)
         existing = {os.path.normcase(item.child(i).data(0, PATH_ROLE)): item.child(i) for i in range(item.childCount())}
-        for position, (label, path, has_children, is_drive) in enumerate(rows):
+        for position, (label, path, has_children, is_drive, *details) in enumerate(rows):
             child = existing.get(os.path.normcase(path))
             if child is None:
                 icon = _icons.icon(QFileInfo(path)) if is_drive else self._folder_icon()
@@ -429,6 +450,10 @@ class FolderTree(QTreeWidget):
                 child.setIcon(0, icon)
                 child.setToolTip(0, path)
                 item.insertChild(position, child)
+            if is_drive and details:
+                filesystem, kind, total, free = details[0]
+                child.setData(0, DRIVE_ROLE, (filesystem, kind))
+                self._show_drive_usage(child, total, free)
             if not child.data(0, LOADED_ROLE) or child.childCount() == 0:
                 self._set_indicator(child, has_children)
 

@@ -13,8 +13,8 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import bar_buttons, favorites as favorites_tree, frequent, pane_colors, remote
-from .config import GENERATION_MARK_KINDS, THUMB_SIZES, VIDEO_THUMBNAILS
+from . import bar_buttons, favorites as favorites_tree, folder_formats, frequent, pane_colors, remote
+from .config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, VIDEO_THUMBNAILS
 from .i18n import N_, tr
 
 FAVORITES_FORMAT = "directory-commander-tux-tux-favorites"
@@ -27,7 +27,7 @@ MAX_FILE_SIZE = 16 * 1024 * 1024
 # haría que se ejecutase lo que hubiera elegido quien creó el archivo. Por lo mismo, tampoco las órdenes de git ni el comparador externo.
 SETTINGS_TYPES: dict[str, type] = {
     "theme": str, "language": str, "dest_tint": bool, "confirm_delete": bool, "confirm_exit": bool, "single_click": bool, "use_trash": bool, "expandable_folders": bool,
-    "friendly_dates": str, "show_favorites_bar": bool, "general_status_bar": bool, "pane_free_space": str, "verify_copies": bool, "list_column_chars": int, "thumbnail_size": int, "video_thumbnails": str, "folder_previews": bool, "show_generation_marks": bool, "generation_mark_kinds": str, "remember_folder_views": bool, "default_sort": str, "default_sort_reverse": bool, "git_marks": bool, "detail_columns": dict, "lock_bars": bool, "full_row_select": bool, "hover_info": bool, "hover_preview_size": str,
+    "friendly_dates": str, "show_favorites_bar": bool, "general_status_bar": bool, "pane_free_space": str, "verify_copies": bool, "list_column_chars": int, "thumbnail_size": int, "video_thumbnails": str, "folder_previews": bool, "show_generation_marks": bool, "generation_mark_kinds": str, "remember_folder_views": bool, "folder_type_formats_on": bool, "folder_type_formats": dict, "default_sort": str, "default_sort_reverse": bool, "git_marks": bool, "detail_columns": dict, "lock_bars": bool, "full_row_select": bool, "hover_info": bool, "hover_preview_size": str, "hover_animate": bool, "hover_animation_mb": int, "hover_animations_kept": int,
     "viewer_autoplay": bool, "viewer_repeat": bool, "video_window_repeat": bool, "bar_buttons": dict, "bar_order": dict, "viewer_muted": bool, "viewer_volume": int, "viewer_above_metadata": bool, "viewer_button_text": bool, "viewer_window_mode": str, "viewer_default_width": int, "viewer_default_height": int, "viewer_geometry": str, "viewer_ai_prompt_open": bool, "metadata_raw_view": bool, "metadata_raw_wrap": bool, "folder_tabs": dict, "open_images": str, "open_archives": str, "open_videos": str, "open_markdown": str, "open_json": str, "tree_level_colors": bool, "shell_menu_items": bool, "context_menus": dict,
     "show_hidden": bool, "favorites": list, "favorites_autosort": bool, "recent_list": dict, "history_size": int, "smart_favorites": dict, "rename_presets": dict, "rename_selects_stem": bool, "resort_on_change": bool, "toolbar": list, "styles": list, "style": str,
     "layouts": dict, "tabgroups": dict, "general_terminal_full_width": bool, "pane_color_scheme": str, "pane_color_customs": list, "pane_path_pale_light": bool, "pane_path_pale_dark": bool, "pane_frames_on": bool, "pane_frames": str, "pane_frames_after": int, "pane_frame_width": int, "pane_frame_active_width": int, "pane_frame_dim_on": bool, "pane_frame_dim": int, "pane_frame_colors": list, "unfold_archives": bool, "path_folder_menus": bool, "find_templates": dict, "saved_sessions": list, "restore_session": bool, "find_panel_place": str, "find_window_columns": int, "git_enabled": bool, "git_show_branch": bool, "git_show_user": bool, "git_pane_branch": bool, "git_run_commands": bool,
@@ -60,7 +60,7 @@ GROUPS: tuple[Group, ...] = (
           ("favorites", "favorites_autosort", "smart_favorites")),
     Group("recent", N_("Recientes"), N_("Los ajustes de la lista de recientes y el tamaño del historial"), ("recent_list", "history_size")),
     Group("behavior", N_("Comportamiento"), N_("Confirmar al eliminar y al salir, abrir con un clic, papelera, ocultos, selección, fechas, qué abre cada tipo de archivo y más"),
-          ("confirm_delete", "confirm_exit", "verify_copies", "single_click", "rename_selects_stem", "resort_on_change", "remember_folder_views", "default_sort", "default_sort_reverse", "use_trash", "show_hidden", "expandable_folders", "full_row_select", "hover_info", "hover_preview_size", "friendly_dates", "path_folder_menus",
+          ("confirm_delete", "confirm_exit", "verify_copies", "single_click", "rename_selects_stem", "resort_on_change", "remember_folder_views", "folder_type_formats_on", "folder_type_formats", "default_sort", "default_sort_reverse", "use_trash", "show_hidden", "expandable_folders", "full_row_select", "hover_info", "hover_preview_size", "hover_animate", "hover_animation_mb", "hover_animations_kept", "friendly_dates", "path_folder_menus",
            "unfold_archives", "open_images", "open_archives", "open_videos", "open_markdown", "open_json")),
     Group("viewer", N_("Visor y reproductor"), N_("Reproducción automática, repetir, volumen, silencio y dónde van los metadatos"),
           ("viewer_autoplay", "viewer_repeat", "video_window_repeat", "viewer_muted", "viewer_volume", "viewer_above_metadata",
@@ -266,6 +266,13 @@ def _sanitize(key: str, value):
         return value if value in VIDEO_THUMBNAILS else None
     if key == "generation_mark_kinds":
         return value if value in GENERATION_MARK_KINDS else None
+    if key == "hover_animation_mb":
+        return max(HOVER_ANIMATION_MB[0], min(HOVER_ANIMATION_MB[1], value))
+    if key == "hover_animations_kept":
+        return max(HOVER_ANIMATIONS_KEPT[0], min(HOVER_ANIMATIONS_KEPT[1], value))
+    if key == "folder_type_formats":  # las carpetas no viajan: son de este equipo. Los tipos, sí
+        return {kind: fmt for kind, fmt in ((kind, folder_formats.normalize(raw)) for kind, raw in value.items())
+                if kind in folder_formats.FOLDER_TYPES and fmt}
     if key == "detail_columns":
         return {name: width for name, width in value.items() if isinstance(name, str) and isinstance(width, int) and not isinstance(width, bool)
                 and 20 <= width <= 4000}  # vacío vale: las columnas, a su ancho de serie

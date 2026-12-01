@@ -39,7 +39,7 @@ class DriveWatcher(QObject):
 
     def _forget(self, key: int) -> None:
         self._users.pop(key, None)
-        if not self._users:
+        if not self._users and shiboken6.isValid(self._timer):  # al salir del programa, Qt puede haberlo destruido ya
             self._timer.stop()
 
     def _tell(self, found: dict) -> None:

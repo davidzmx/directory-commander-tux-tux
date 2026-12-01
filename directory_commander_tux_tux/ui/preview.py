@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFormLayout, QHBoxLayout, QHeaderVi
 from ..core import ai_metadata, archive, media_info
 from ..core.exiftool import DOWNLOAD_URL, find_exiftool, language_for, read_metadata, read_raw_metadata
 from ..core.listing import Entry, format_size, format_time
+from .animation import AnimationBar, AnimationPlayer, is_animated, read_frames
 from .background import run_bg
 from .code_view import CodeHighlighter, JsonTree, MarkdownView, is_json, is_markdown, json_lexer, lexer_for, pretty_json
 from .icons import themed
@@ -55,6 +56,12 @@ class PreviewPane(QWidget):
         self.image.setMinimumSize(80, 80)
         # Sin esto, el tamaño de la imagen impide que el visor pueda encogerse.
         self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        # Un GIF o un WebP animado se reproduce solo, como un vídeo; su barra va debajo y solo se ve con ellos.
+        self.animation = AnimationPlayer(self)
+        self.animation.frameChanged.connect(self._show_animation_frame)
+        self.animation_bar = AnimationBar(self.animation)
+        self._frames_call = None
+        self._resume_animation = False
         self.text = QPlainTextEdit(readOnly=True)
         self.text.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.highlighter = CodeHighlighter(self.text.document())
@@ -102,6 +109,7 @@ class PreviewPane(QWidget):
         layout.addWidget(self.title)
         layout.addWidget(self.modes)
         layout.addWidget(self.stack, 1)
+        layout.addWidget(self.animation_bar)
         self.show_entry(None)
 
     def show_entry(self, entry: Entry | None) -> None:
@@ -112,6 +120,7 @@ class PreviewPane(QWidget):
         self._pixmap = None
         self.modes.hide()
         self._stop_media()
+        self._stop_animation()
         if entry is None:
             self.title.setText("")
             self.info.setText(tr("Selecciona un archivo para verlo aquí"))
@@ -134,7 +143,7 @@ class PreviewPane(QWidget):
         if entry.extension in IMAGE_EXTENSIONS:
             self.info.setText(tr("Cargando…"))
             self.stack.setCurrentWidget(self.info)
-            run_bg(lambda _s: _read_image(entry.path), lambda img: self._show_image(generation, img, entry))
+            run_bg(lambda _s: _read_image(entry.path), lambda result: self._show_image(generation, *result, entry))
             return
         limit = JSON_LIMIT if is_json(entry.name) else TEXT_LIMIT
         run_bg(lambda _s: _read_text(entry.path, limit), lambda txt: self._show_text(generation, txt, entry),
@@ -149,7 +158,7 @@ class PreviewPane(QWidget):
         self.stack.setCurrentWidget(self.info)
         failed = lambda exc: self._show_info(generation, str(exc))  # noqa: E731
         if entry.extension in IMAGE_EXTENSIONS:
-            run_bg(lambda _s: _read_image(entry.path, True), lambda image: self._show_image(generation, image, entry), failed)
+            run_bg(lambda _s: _read_image(entry.path, True), lambda result: self._show_image(generation, *result, entry), failed)
         else:
             run_bg(lambda _s: _decode_text(archive.read_member_start(entry.path, TEXT_LIMIT)), lambda text: self._show_text(generation, text, entry), failed)
 
@@ -186,6 +195,9 @@ class PreviewPane(QWidget):
             self._show_info(self._generation, "")
         elif self.media is not None:
             self.media.release()
+        if self._frames_call is not None:  # el lector de los fotogramas también tiene el archivo abierto
+            self._frames_call.cancel()
+            self._frames_call = None
 
     def pause_media(self) -> None:
         if self.media is not None and self.media.has_source:
@@ -196,19 +208,62 @@ class PreviewPane(QWidget):
             self.media.apply_bar_buttons()
 
     def apply_icons(self) -> None:
+        self.animation_bar.apply_icons()
         if self.media is not None:
             self.media.apply_icons()
 
     def dispose(self) -> None:
         self._stop_media()
+        self._stop_animation()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
         if not event.spontaneous():  # minimizar la ventana no detiene la reproducción
             self._stop_media()
+            self._resume_animation = self.animation.playing  # oculto no hace falta dibujar fotogramas
+            self.animation.pause()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._resume_animation:
+            self._resume_animation = False
+            self.animation.play()
+
+    # ---------------------------------------------------------------- imágenes animadas
+    def _read_animation(self, generation: int, entry: Entry) -> None:
+        path, in_archive = entry.path, entry.in_archive
+
+        def read(sink):
+            reader = image_reader(path, in_archive)
+            reader.setAutoTransform(True)
+            return read_frames(reader, sink.check)
+
+        self._frames_call = run_bg(read, lambda frames: self._animation_read(generation, frames), lambda _exc: None)
+
+    def _animation_read(self, generation: int, frames) -> None:
+        self._frames_call = None
+        if generation != self._generation or len(frames.images) < 2:
+            return
+        self.animation.set_frames(frames, play=self.isVisible())
+        self._resume_animation = not self.isVisible()
+        self.animation_bar.show()
+
+    def _show_animation_frame(self, _index: int) -> None:
+        image = self.animation.image()
+        if image is not None:
+            self._pixmap = QPixmap.fromImage(image)
+            self._fit_image()
+
+    def _stop_animation(self) -> None:
+        if self._frames_call is not None:
+            self._frames_call.cancel()
+            self._frames_call = None
+        self.animation.clear()
+        self._resume_animation = False
+        self.animation_bar.hide()
 
     # ---------------------------------------------------------------- imágenes y texto
-    def _show_image(self, generation: int, image, entry: Entry) -> None:
+    def _show_image(self, generation: int, image, animated: bool, entry: Entry) -> None:
         if generation != self._generation:
             return
         if image.isNull():
@@ -218,6 +273,8 @@ class PreviewPane(QWidget):
         self.title.setText(self.title.text() + f" · {image.width()}×{image.height()}")
         self.stack.setCurrentWidget(self.image)  # antes de escalar: una página oculta no tiene tamaño real
         self._fit_image()
+        if animated:
+            self._read_animation(generation, entry)  # mientras, se ve el primer fotograma
 
     def _show_text(self, generation: int, text: str | None, entry: Entry) -> None:
         if generation != self._generation:
@@ -569,9 +626,11 @@ def _escape(text: str) -> str:
 
 
 def _read_image(path: str, in_archive: bool = False):
+    """La imagen, o su primer fotograma, y si está animada."""
     reader = image_reader(path, in_archive)
     reader.setAutoTransform(True)
-    return reader.read()
+    animated = is_animated(reader)
+    return reader.read(), animated
 
 
 def _read_text(path: str, limit: int = TEXT_LIMIT) -> str | None:

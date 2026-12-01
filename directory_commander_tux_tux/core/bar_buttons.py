@@ -43,6 +43,8 @@ _FIXED_BARS: dict[str, tuple[str, list[tuple[str, str]]]] = {
                                                             ("rotate_left", tr("Girar a la izquierda")), ("rotate_right", tr("Girar a la derecha")),
                                                             ("flip_h", tr("Voltear horizontalmente")), ("flip_v", tr("Voltear verticalmente")), _LINE,
                                                             ("save_frame", tr("Guardar fotograma")),
+                                                            _LINE, ("segment_start", tr("Marcar el inicio del segmento")), ("segment_end", tr("Marcar el fin del segmento")),
+                                                            ("segment_loop", tr("Repetir el segmento")), ("export_segment", tr("Exportar el segmento")),
                                                             _LINE, ("fullscreen", tr("Pantalla completa")), _LINE, ("ai_prompt", tr("Info de IA")), ("reveal", tr("Mostrar en el panel"))]),
     VIDEO_CONTROLS: (tr("Ventana de vídeo: controles"), [("play", tr("Reproducir o pausar")), ("stop", tr("Detener")), ("repeat", tr("Repetir")),
                                                          ("speed", tr("Velocidad de reproducción")),

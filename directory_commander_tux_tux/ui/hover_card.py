@@ -13,6 +13,7 @@ from ..core import ai_metadata, archive, fsops
 from ..core.listing import Entry, format_size, format_time, list_dir, sort_entries
 from ..core.media_info import (MediaInfo, codec_name, format_duration, is_media_extension, read_media_info,
                                video_frame)
+from .animation import AnimationPlayer, is_animated, read_frames
 from .background import run_bg
 from .model import IMAGE_EXTENSIONS, _thumb_pool, icon_for, image_reader
 from ..core.i18n import N_, tr
@@ -35,6 +36,9 @@ MAX_IMAGE_FILE = 200 * 1024 * 1024
 LONG_VALUE = 40
 _thumb_cache: OrderedDict[tuple[str, float], QImage] = OrderedDict()
 _CACHE_SIZE = 64
+# Los fotogramas de un GIF animado, ya al tamaño de la tarjeta: volver a pasar por encima no los vuelve a leer.
+# Cuánta memoria y cuántas se recuerdan se elige en Preferencias.
+_animation_cache: OrderedDict[tuple, object] = OrderedDict()
 
 
 _folder_size_pool = QThreadPool()
@@ -148,6 +152,13 @@ class HoverCard(QFrame):
         self._token = 0
         self._position = QPoint()
         self.current_path = ""
+        self._entry: Entry | None = None
+        self._frames_call = None
+        self.animation = AnimationPlayer(self)  # un GIF animado se mueve también aquí
+        self.animate = True
+        self.animation_mb = 48
+        self.animations_kept = 4
+        self.animation.frameChanged.connect(self._show_animation_frame)
         self.thumb = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         self.thumb.setFixedSize(THUMB_BOX)
         self.title = QLabel()
@@ -187,6 +198,10 @@ class HoverCard(QFrame):
         if self._size_call is not None:
             self._size_call.cancel()
             self._size_call = None
+        if self._frames_call is not None:
+            self._frames_call.cancel()
+            self._frames_call = None
+        self.animation.clear()
         self.current_path = ""
         self._hide_timer.stop()
         self.hide()
@@ -196,6 +211,7 @@ class HoverCard(QFrame):
             return
         self.dismiss()
         self.current_path = entry.path
+        self._entry = entry
         self._position = position
         token = self._token
         path, extension, ffmpeg_dir = entry.path, entry.extension, self.ffmpeg_dir
@@ -371,6 +387,52 @@ class HoverCard(QFrame):
             self.thumb.setPixmap(QPixmap.fromImage(image))
             self.adjustSize()
             self._place()
+            self._start_animation(token, image.size())
+
+    # ---------------------------------------------------------------- GIF animados
+    def _start_animation(self, token: int, size: QSize) -> None:
+        """Mientras se leen los fotogramas se ve el primero, que ya está puesto."""
+        entry = self._entry
+        if not self.animate or entry is None or entry.extension not in IMAGE_EXTENSIONS or entry.size > MAX_IMAGE_FILE:
+            return
+        budget, kept = self.animation_mb * 1024 * 1024, self.animations_kept
+        key = (entry.path, entry.mtime, size.width(), size.height(), budget)  # con otro límite, lo recordado tiene otros fotogramas
+        cached = _animation_cache.get(key)
+        if cached is not None:
+            _animation_cache.move_to_end(key)
+            self.animation.set_frames(cached)
+            return
+        path, in_archive = entry.path, entry.in_archive
+
+        def work(sink):
+            if not is_animated(image_reader(path, in_archive)):
+                return None
+            reader = image_reader(path, in_archive)
+            reader.setAutoTransform(True)
+            reader.setScaledSize(size)  # al tamaño de la tarjeta: así cabe en memoria aunque el GIF sea enorme
+            return read_frames(reader, sink.check, budget)
+
+        def done(frames) -> None:
+            self._frames_call = None
+            if frames is None or len(frames.images) < 2:
+                return
+            if kept:
+                _animation_cache[key] = frames
+            while len(_animation_cache) > kept:
+                _animation_cache.popitem(last=False)
+            if token == self._token:
+                self.animation.set_frames(frames)
+
+        self._frames_call = run_bg(work, done, lambda _exc: None, pool=_thumb_pool)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.animation.pause()  # oculta no hace falta seguir cambiando de fotograma
+
+    def _show_animation_frame(self, _index: int) -> None:
+        image = self.animation.image()
+        if image is not None:
+            self.thumb.setPixmap(QPixmap.fromImage(image))
 
     def _place(self) -> None:
         """Junto al cursor, sin salirse de la pantalla."""

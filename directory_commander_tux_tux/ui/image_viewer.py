@@ -8,13 +8,14 @@ import time
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCursor, QImageReader, QPixmap, QTransform
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QScrollArea,
-                               QSizePolicy, QSlider, QToolBar, QToolButton, QWidgetAction)
+                               QSizePolicy, QSlider, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME
 from ..core import ai_metadata, bar_buttons
 from ..core.listing import format_size
 from . import image_ops, theme
 from .ai_prompt_dock import AIPromptDock
+from .animation import AnimationBar, AnimationPlayer, is_animated, read_frames
 from .open_external import open_externally
 from .background import run_bg
 from .crop_overlay import CropOverlay
@@ -97,7 +98,18 @@ class ImageViewer(QMainWindow):
         self.label.setMouseTracking(True)
         self.scroll.viewport().installEventFilter(self)
         self.label.installEventFilter(self)
-        self.setCentralWidget(self.scroll)
+        # Un GIF o un WebP animado se reproduce; su barra solo se ve con ellos.
+        self.animation = AnimationPlayer(self)
+        self.animation.frameChanged.connect(self._show_animation_frame)
+        self._frames_call = None
+        self.animation_bar = AnimationBar(self.animation)
+        central = QWidget()
+        column = QVBoxLayout(central)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.scroll, 1)
+        column.addWidget(self.animation_bar)
+        self.setCentralWidget(central)
 
         self.btn_side_prev = QToolButton(self.scroll.viewport())
         self.btn_side_next = QToolButton(self.scroll.viewport())
@@ -177,6 +189,9 @@ class ImageViewer(QMainWindow):
         add("fit_enlarge", tr("Ampliar a la ventana"), "zoomfit", lambda: self.set_fit("enlarge"), "0", True)
         add("fullscreen", tr("Pantalla completa"), "fullscreen", self.toggle_fullscreen, "F11", True)
         add("slideshow", tr("Presentación"), "slideshow", self.toggle_slideshow, "S", True)
+        add("animation_play", tr("Reproducir o pausar la animación"), "mediaplay", self.toggle_animation, "P")
+        add("animation_back", tr("Fotograma anterior"), "framestepback", lambda: self.animation.step(-1), ",")
+        add("animation_forward", tr("Fotograma siguiente"), "framestepforward", lambda: self.animation.step(1), ".")
         add("crop", tr("Recortar"), "crop", lambda: self.set_cropping(not self.crop.isVisible()), "C", True)
         add("save_crop", tr("Guardar selección…"), "savecrop", self.save_crop, "Ctrl+S")
         add("copy", tr("Copiar la imagen"), "copy", self.copy_image, "Ctrl+C")
@@ -190,6 +205,8 @@ class ImageViewer(QMainWindow):
         for key in ("rename", "delete", "reveal"):
             self.actions_by_key[key].setEnabled(self.host is not None)
         self.actions_by_key["save_crop"].setEnabled(False)
+        for key in ("animation_play", "animation_back", "animation_forward"):
+            self.actions_by_key[key].setEnabled(False)  # solo con una imagen animada
         self.actions_by_key["ai_prompt"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setVisible(False)
 
@@ -199,7 +216,8 @@ class ImageViewer(QMainWindow):
         for title, keys in ((tr("&Archivo"), ("open_system", "reveal", None, "close")),
                             (tr("&Editar"), ("copy", "copy_path", None, "crop", "save_crop", None, "rename", "delete")),
                             (tr("&Ver"), ("previous", "next", "first", "last", None, "zoom_in", "zoom_out", "actual", "fit_shrink",
-                                      "fit_enlarge", None, "rotate_left", "rotate_right", None, "fullscreen", "slideshow", None, "ai_prompt"))):
+                                      "fit_enlarge", None, "rotate_left", "rotate_right", None, "animation_play", "animation_back",
+                                      "animation_forward", None, "fullscreen", "slideshow", None, "ai_prompt"))):
             menu = bar.addMenu(title)
             for key in keys:
                 menu.addSeparator() if key is None else menu.addAction(by_key[key])
@@ -336,6 +354,7 @@ class ImageViewer(QMainWindow):
         for key, icon in self._icons.items():
             self.actions_by_key[key].setIcon(themed(icon))
         self._style_side_buttons()
+        self.animation_bar.apply_icons()
 
     def apply_theme(self) -> None:
         background = theme.current().panel
@@ -353,14 +372,16 @@ class ImageViewer(QMainWindow):
         generation = self._generation
         path = self.paths[self.index]
         self.set_cropping(False)  # la selección era de la imagen anterior
+        self._stop_animation()
 
         def read(_sink):
             started = time.monotonic()
             reader = QImageReader(path)
             reader.setAutoTransform(True)
             kind = bytes(reader.format()).decode(errors="replace").upper()
+            animated = is_animated(reader)
             image = reader.read()
-            return image, kind, time.monotonic() - started
+            return image, kind, time.monotonic() - started, animated
 
         self.setWindowTitle(f"{path} — {APP_NAME}")
         self._show_file_status(path)
@@ -381,7 +402,7 @@ class ImageViewer(QMainWindow):
         except OSError:
             labels["size"].setText("")
 
-    def _loaded(self, generation: int, path: str, image, kind: str, seconds: float) -> None:
+    def _loaded(self, generation: int, path: str, image, kind: str, seconds: float, animated: bool = False) -> None:
         if generation != self._generation:
             return
         if image.isNull():
@@ -418,6 +439,8 @@ class ImageViewer(QMainWindow):
             else:
                 labels["ai"].setText("")
         self.prompt_dock.set_generation(gen, path)
+        if animated:
+            self._read_animation(generation, path)
         cfg = getattr(self.host, "config", self.config)
         if has_ai and bool(cfg.get("viewer_ai_prompt_open", False)):
             if not self.prompt_dock.isVisible():
@@ -426,6 +449,51 @@ class ImageViewer(QMainWindow):
         elif self.prompt_dock.isVisible():
             self.prompt_dock.hide()
         self._apply_zoom()
+
+    # ---------------------------------------------------------------- animación
+    def _read_animation(self, generation: int, path: str) -> None:
+        """Mientras se leen los fotogramas ya se ve el primero."""
+        def read(sink):
+            reader = QImageReader(path)
+            reader.setAutoTransform(True)
+            return read_frames(reader, sink.check)
+
+        self._frames_call = run_bg(read, lambda frames: self._animation_read(generation, frames), lambda _exc: None)
+
+    def _animation_read(self, generation: int, frames) -> None:
+        self._frames_call = None
+        if generation != self._generation or len(frames.images) < 2:
+            return
+        self.animation.set_frames(frames, play=not self.crop.isVisible())
+        label = self.status_labels["format"]
+        label.setText(label.text() + " · " + tr("{count} fotogramas", count=len(frames.images)))
+        self._update_animation_controls()
+
+    def _show_animation_frame(self, index: int) -> None:
+        image = self.animation.image()
+        if image is None:
+            return
+        self._pixmap = QPixmap.fromImage(image)
+        self._shown = (self._pixmap.transformed(QTransform().rotate(self.rotation), Qt.TransformationMode.SmoothTransformation)
+                       if self.rotation else self._pixmap)
+        self._apply_zoom()
+
+    def _stop_animation(self) -> None:
+        """Al cambiar de imagen o cerrar: deja de leer fotogramas y de reproducirlos."""
+        if self._frames_call is not None:
+            self._frames_call.cancel()
+            self._frames_call = None
+        self.animation.clear()
+        self._update_animation_controls()
+
+    def _update_animation_controls(self) -> None:
+        animated = self.animation.count > 1
+        self.animation_bar.setVisible(animated and not self.isFullScreen())
+        for key in ("animation_play", "animation_back", "animation_forward"):
+            self.actions_by_key[key].setEnabled(animated)
+
+    def toggle_animation(self) -> None:
+        self.animation.toggle()
 
     def _failed(self, generation: int, path: str, reason: str) -> None:
         if generation == self._generation:
@@ -525,6 +593,7 @@ class ImageViewer(QMainWindow):
         if active:
             if self.timer.isActive():
                 self.toggle_slideshow()
+            self.animation.pause()  # se recorta el fotograma que se ve
             self.crop.image_size = self._shown.size()
             self.crop.setGeometry(self.label.rect())
         self.crop.setVisible(active)
@@ -592,6 +661,7 @@ class ImageViewer(QMainWindow):
         else:
             self.showNormal()
         self.actions_by_key["fullscreen"].setChecked(entering)
+        self._update_animation_controls()
 
     # ---------------------------------------------------------------- operaciones sobre el archivo
     def copy_image(self) -> None:
@@ -665,6 +735,12 @@ class ImageViewer(QMainWindow):
         if has_selection:
             menu.addAction(by_key["save_crop"])
 
+        if self.animation.count > 1:
+            menu.addSeparator()
+            menu.addAction(by_key["animation_play"])
+            menu.addAction(by_key["animation_back"])
+            menu.addAction(by_key["animation_forward"])
+
         menu.addSeparator()
         menu.addAction(by_key["fullscreen"])
 
@@ -676,6 +752,7 @@ class ImageViewer(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._closing = True
+        self._stop_animation()
         if self.config.get("viewer_window_mode", "remember") == "remember":
             if not self.isFullScreen() and not self.isMinimized():
                 geom_str = bytes(self.saveGeometry().toHex()).decode()

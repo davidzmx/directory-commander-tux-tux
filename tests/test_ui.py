@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFormLa
 
 from directory_commander_tux_tux.core import bar_buttons, context_menu, desktop_apps, fsops, media_info, platform_utils, settings_io, tab_settings, windows_shell
 from directory_commander_tux_tux.core.windows_shell import ShellItem, clean_items
-from directory_commander_tux_tux.core.config import CONFIG_VERSION, DEFAULT_TOOLBAR, Config
+from directory_commander_tux_tux.core.config import CONFIG_VERSION, DEFAULT_TOOLBAR, SINGLE_CLICK_COMMAND, Config
 from directory_commander_tux_tux.core.fsops import Collision, OpResult
 from directory_commander_tux_tux.ui.transfer_dialog import SpeedGraph, TransferDialog, format_clock
 from directory_commander_tux_tux.ui import clipboard, hover_card as hover_card_module, image_ops, theme
@@ -4042,7 +4042,9 @@ def test_older_configuration_moves_to_list(tmp_path):
     assert (views["Vertical doble panel"], views["Imágenes"], views["Mío"]) == ("list", "thumbnails", "details")  # el estilo propio no cambia
     children = config["toolbar"][0]["children"]
     assert [c["label"] for c in children] == ["Lista", "Detalles", "Grandes", "Pequeños"]
-    assert config["toolbar"][1]["children"][0]["label"] == "B"
+    other = next(item for item in config["toolbar"] if item.get("label") == "Otro")  # delante, los botones nuevos que se añaden tras el de vistas
+    assert other["children"][0]["label"] == "B"
+    assert config["toolbar"][1]["commands"] == [SINGLE_CLICK_COMMAND]
     assert config["favorites"] == [{"label": "f", "path": "/x"}]
 
 

@@ -19,17 +19,26 @@ from . import image_ops, theme
 from .ai_prompt_dock import AIPromptDock
 from .open_external import open_externally
 from .background import run_bg
+from .clip_export import ClipExportDialog, find_ffmpeg, run_export
 from .icons import app_icon, themed
 from .media_player import MediaPlayer, format_position
 from .shell_menu import tidy_separators
 from ..core.i18n import tr
 
 SEEK_STEP_MS = 5000
+# Sin texto aunque los demás lo lleven: se entienden por el icono, y con texto los del segmento ocupaban media barra.
+ICON_ONLY = {"previous", "next", "segment_start", "segment_end", "segment_loop", "export_segment"}
+
+
+def _tenths(milliseconds: int) -> str:
+    """Hasta las décimas: un segmento se marca fotograma a fotograma, y los segundos se quedan cortos."""
+    return f"{format_position(milliseconds)}.{milliseconds % 1000 // 100}"
 
 
 class VideoViewer(QMainWindow):
     """Un clic en el vídeo o Espacio reproduce o pausa; ← → un fotograma, Mayús + ← → cinco segundos, Re Pág y Av Pág cambian de vídeo,
-    F pantalla completa, Esc cerrar.
+    F pantalla completa, Esc cerrar. I y O marcan el inicio y el fin de un segmento que se repite en bucle (B lo activa o no)
+    y que se puede guardar como un vídeo nuevo o un GIF.
 
     `host` y `origin` son como en el visor de imágenes."""
 
@@ -55,6 +64,7 @@ class VideoViewer(QMainWindow):
         self.media.video.videoSink().videoFrameChanged.connect(self._frame_changed)
         self.media.player.metaDataChanged.connect(self._show_format)
         self.media.orientationChanged.connect(self._on_orientation_changed)
+        self.media.segmentChanged.connect(self._segment_changed)
         self.media.repeat_button.toggled.connect(lambda c: self.actions_by_key["repeat"].setChecked(c) if "repeat" in self.actions_by_key else None)
         self.media.mute_button.toggled.connect(lambda c: self.actions_by_key["mute"].setChecked(c) if "mute" in self.actions_by_key else None)
         self.media.video.installEventFilter(self)
@@ -140,6 +150,11 @@ class VideoViewer(QMainWindow):
         add("repeat", tr("Repetir"), "mediarepeat", media.toggle_repeat, checkable=True)
         add("mute", tr("Silenciar"), "mediamuted", media.toggle_mute, "M", checkable=True)
         add("save_frame", tr("Guardar fotograma…"), "saveframe", self.save_frame, "Ctrl+S")
+        add("segment_start", tr("Marcar el inicio del segmento"), "segmentstart", media.mark_segment_start, "I")
+        add("segment_end", tr("Marcar el fin del segmento"), "segmentend", media.mark_segment_end, "O")
+        add("segment_loop", tr("Repetir el segmento"), "segmentloop", lambda: media.set_loop_segment(not media.loop_segment), "B", True)
+        add("segment_clear", tr("Quitar el segmento"), "", lambda: media.set_segment(None), "Shift+I")
+        add("export_segment", tr("Exportar el segmento…"), "exportclip", self.export_segment, "Ctrl+E")
         add("ai_prompt", tr("Info de IA"), "comment", self.toggle_prompt_panel, checkable=True)
         add("fullscreen", tr("Pantalla completa"), "fullscreen", self.toggle_fullscreen, "F11", True)
         add("reveal", tr("Mostrar en el panel"), "folder", self.reveal_current)
@@ -149,6 +164,8 @@ class VideoViewer(QMainWindow):
         self.actions_by_key["save_frame"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setVisible(False)
+        for key in ("segment_loop", "segment_clear", "export_segment"):
+            self.actions_by_key[key].setEnabled(False)  # hasta que haya un segmento
         self.actions_by_key["repeat"].setChecked(media.repeat_button.isChecked())
         self.actions_by_key["mute"].setChecked(media.mute_button.isChecked())
 
@@ -188,6 +205,10 @@ class VideoViewer(QMainWindow):
         menu.addAction(by_key["repeat"])
         menu.addAction(by_key["mute"])
         menu.addSeparator()
+        segment_menu = menu.addMenu(themed("segmentloop"), tr("Segmento"))
+        for key in ("segment_start", "segment_end", "segment_loop", "segment_clear", None, "export_segment"):
+            segment_menu.addSeparator() if key is None else segment_menu.addAction(by_key[key])
+        menu.addSeparator()
         menu.addAction(by_key["save_frame"])
         menu.addAction(by_key["fullscreen"])
         return menu
@@ -199,11 +220,12 @@ class VideoViewer(QMainWindow):
     def _build_menus(self) -> None:
         by_key = self.actions_by_key
         bar = self.menuBar()
-        for title, keys in ((tr("&Archivo"), ("save_frame", None, "open_system", "reveal", None, "close")),
+        for title, keys in ((tr("&Archivo"), ("save_frame", "export_segment", None, "open_system", "reveal", None, "close")),
                             (tr("&Reproducción"), ("play", "stop", None, "frame_back", "frame_forward", None,
                                                    "seek_back", "seek_forward", None, "speed", None,
                                                    "rotate_right", "rotate_left", "flip_h", "flip_v", "reset_orientation", None,
                                                    "repeat", "mute")),
+                            (tr("&Segmento"), ("segment_start", "segment_end", None, "segment_loop", "segment_clear", None, "export_segment")),
                             (tr("&Ver"), ("previous", "next", None, "fullscreen", None, "ai_prompt"))):
             menu = bar.addMenu(title)
             for key in keys:
@@ -259,7 +281,7 @@ class VideoViewer(QMainWindow):
                 self.toolbar.addAction(by_key[key])
                 button = self.toolbar.widgetForAction(by_key[key])
                 if isinstance(button, QToolButton):
-                    if show_text and key not in ("previous", "next"):
+                    if show_text and key not in ICON_ONLY:
                         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
                     else:
                         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
@@ -304,7 +326,7 @@ class VideoViewer(QMainWindow):
         bar = self.statusBar()
         bar.setSizeGripEnabled(True)
         bar.setStyleSheet("QStatusBar::item { border: none; }")  # los separadores ya son propios
-        for position, key in enumerate(("name", "position", "format", "size", "time", "ai")):
+        for position, key in enumerate(("name", "position", "format", "size", "time", "segment", "ai")):
             if position:
                 line = QFrame()
                 line.setFrameShape(QFrame.Shape.VLine)
@@ -454,6 +476,40 @@ class VideoViewer(QMainWindow):
         if self.media.has_source:
             # Sin llegar al final exacto: pedirlo detendría el vídeo y lo llevaría al principio.
             player.setPosition(max(0, min(player.position() + milliseconds, player.duration() - 1)))
+
+    # ---------------------------------------------------------------- segmento
+    def _segment_changed(self) -> None:
+        segment, by_key = self.media.segment, self.actions_by_key
+        for key in ("segment_loop", "segment_clear", "export_segment"):
+            by_key[key].setEnabled(segment is not None)
+        by_key["segment_loop"].setChecked(self.media.loop_segment)
+        label = self.status_labels["segment"]
+        if segment is None:
+            label.setText("")
+            return
+        start, end = segment
+        text = f"A {_tenths(start)} – B {_tenths(end)} ({(end - start) / 1000:.1f} s)"
+        label.setText(("⟲ " if self.media.loop_segment else "") + text)
+        label.setToolTip(tr("Segmento que se repite en bucle") if self.media.loop_segment else tr("Segmento marcado, sin repetir"))
+
+    def export_segment(self) -> None:
+        """Guarda el segmento como un vídeo nuevo o un GIF. Lo hace FFmpeg, en segundo plano."""
+        segment = self.media.segment
+        if segment is None or not self.current_path:
+            return
+        ffmpeg = find_ffmpeg(getattr(self.host, "config", self.config))
+        if ffmpeg is None:
+            QMessageBox.information(self, APP_NAME, tr("Para exportar el segmento hace falta FFmpeg.\nPuedes indicar su carpeta en Preferencias › General › Programas."))
+            return
+        self.media.player.pause()
+        media = self.media
+        oriented = bool(media.rotation or media.is_flipped_horizontal or media.is_flipped_vertical)
+        dialog = ClipExportDialog(self.current_path, *segment, oriented, self)
+        if dialog.exec() != ClipExportDialog.DialogCode.Accepted:
+            return
+        options = dialog.options(media.rotation, media.is_flipped_horizontal, media.is_flipped_vertical)
+        run_export(self, ffmpeg, self.current_path, dialog.target.text().strip(), *segment, options,
+                   lambda path: self.statusBar().showMessage(tr("Segmento guardado: {basename}", basename=os.path.basename(path)), 8000))
 
     # ---------------------------------------------------------------- guardar
     def save_frame(self) -> None:

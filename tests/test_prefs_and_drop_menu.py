@@ -135,6 +135,27 @@ def test_the_single_click_button_comes_right_after_the_view_modes_one(tmp_path):
     assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[VIEW_MODES_COMMAND], [SINGLE_CLICK_COMMAND], ["Go UP"]]
 
 
+OLD_VIEW_CYCLE = "Set VIEW=Cycle,LargeIcons,SmallIcons,List,Details,Tiles,Thumbnails"  # el de las barras de versiones anteriores
+
+
+def test_the_single_click_button_finds_the_old_view_modes_button(tmp_path):
+    stored = [{"label": "Vistas", "commands": [OLD_VIEW_CYCLE]}, {"label": "Dual", "commands": ["Set DUAL=Toggle"]}]
+    (tmp_path / "config.json").write_text(json.dumps({"config_version": 24, "toolbar": stored}), encoding="utf-8")
+    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[OLD_VIEW_CYCLE], [SINGLE_CLICK_COMMAND], ["Set DUAL=Toggle"]]
+
+
+def test_the_single_click_button_left_at_the_end_moves_next_to_the_view_modes_one(tmp_path):
+    button = {"label": "Abrir con un clic", "commands": [SINGLE_CLICK_COMMAND]}
+    stored = [{"label": "Vistas", "commands": [OLD_VIEW_CYCLE]}, {"label": "Dual", "commands": ["Set DUAL=Toggle"]}, button]
+    (tmp_path / "config.json").write_text(json.dumps({"config_version": 25, "toolbar": stored}), encoding="utf-8")
+    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[OLD_VIEW_CYCLE], [SINGLE_CLICK_COMMAND], ["Set DUAL=Toggle"]]
+    # Si el usuario ya lo había movido a otro sitio, se respeta.
+    moved = [{"label": "Vistas", "commands": [OLD_VIEW_CYCLE]}, button, {"label": "Dual", "commands": ["Set DUAL=Toggle"]}]
+    (tmp_path / "otra").mkdir()
+    (tmp_path / "otra" / "config.json").write_text(json.dumps({"config_version": 25, "toolbar": moved[::-1]}), encoding="utf-8")
+    assert [item["commands"][0] for item in Config(str(tmp_path / "otra"))["toolbar"]] == ["Set DUAL=Toggle", SINGLE_CLICK_COMMAND, OLD_VIEW_CYCLE]
+
+
 def test_the_single_click_button_turns_the_option_on_and_off(window):
     action = next(a for a in window.toolbar.actions() if a.text() == "Abrir con un clic")
     assert action.isCheckable() and not action.isChecked() and not window.source.details.single_click

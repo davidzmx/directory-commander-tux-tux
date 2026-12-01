@@ -11,7 +11,7 @@ from . import favorites
 from .i18n import AUTO, LANGUAGE_FOLDER, N_, tr
 from .pane_colors import DEFAULT_SCHEME, adopt_old_colors
 
-CONFIG_VERSION = 25
+CONFIG_VERSION = 26
 PORTABLE_MARKER = "portable.txt"
 VISIT_POINTS = 3
 
@@ -193,6 +193,8 @@ STYLE_RENAMES = {"Vertical Dual": "Vertical doble panel", "Horizontal Dual": "Ho
 OLD_METADATA_STYLE = "Metadatos"
 
 THUMB_SIZES = (64, 96, 128, 160, 192, 256)
+HOVER_ANIMATION_MB = (8, 1024)  # mínimo y máximo de la memoria de cada animación de la vista previa
+HOVER_ANIMATIONS_KEPT = (0, 20)  # 0: no se recuerda ninguna
 VIDEO_THUMBNAILS = ("four", "one", "off")
 GENERATION_MARK_KINDS = ("both", "prompt", "workflow")
 DEFAULT_SORTS = ("type", "name", "size", "modified")
@@ -222,12 +224,17 @@ DEFAULTS: dict = {
     "default_sort": "type",  # con qué orden empieza cada pestaña: type, name, size o modified (las carpetas, siempre primero)
     "default_sort_reverse": False,
     "remember_folder_views": True,  # la vista y el orden de cada carpeta
-    "folder_views": {},  # ruta: [vista, columna, al revés]
+    "folder_views": {},  # ruta: su formato, {"view", "sort", "reverse", "columns", "order", "widths"}; de versiones anteriores, [vista, columna, al revés]
+    "folder_type_formats_on": True,  # una carpeta sin formato propio usa el de su tipo: imágenes, música, vídeos o documentos
+    "folder_type_formats": {},  # tipo de carpeta: su formato
     "detail_columns": {},  # los anchos elegidos a mano en la vista de detalles
     "lock_bars": False,
     "full_row_select": False,
     "hover_info": True,
     "hover_preview_size": "standard",
+    "hover_animate": True,  # los GIF animados se mueven en la vista previa al pasar el ratón
+    "hover_animation_mb": 48,  # la memoria de cada animación; lo que no quepa no se reproduce
+    "hover_animations_kept": 4,  # cuántas se recuerdan para no volver a leerlas
     "language": AUTO,
     "open_images": "viewer",
     "open_archives": "system",
@@ -570,14 +577,31 @@ def _add_notes_button(stored: dict) -> None:
     toolbar.insert(len(toolbar) if theme_btn is None else theme_btn + 1, button)
 
 
+def _cycles_views(item) -> bool:
+    """El botón de cambiar de vista, con las vistas en el orden que sea: las barras antiguas tienen otro."""
+    commands = item.get("commands") if isinstance(item, dict) else None
+    return isinstance(commands, list) and any(isinstance(c, str) and c.replace(" ", "").lower().startswith("setview=cycle") for c in commands)
+
+
 def _add_single_click_button(stored: dict) -> None:
     """Detrás del botón de cambiar de vista, o al final si la barra no lo tiene."""
     toolbar = stored.get("toolbar")
     if not isinstance(toolbar, list) or any(_runs(item, SINGLE_CLICK_COMMAND) for item in toolbar):
         return
     button = next(json.loads(json.dumps(item)) for item in DEFAULT_TOOLBAR if _runs(item, SINGLE_CLICK_COMMAND))
-    views = next((position for position, item in enumerate(toolbar) if _runs(item, VIEW_MODES_COMMAND)), None)
+    views = next((position for position, item in enumerate(toolbar) if _cycles_views(item)), None)
     toolbar.insert(len(toolbar) if views is None else views + 1, button)
+
+
+def _move_single_click_button(stored: dict) -> None:
+    """La v25 lo dejó al final en las barras con el botón de vistas de antes. Si sigue ahí, donde lo puso, va detrás de ese botón;
+    si el usuario lo movió, se queda donde lo puso."""
+    toolbar = stored.get("toolbar")
+    if not isinstance(toolbar, list) or not toolbar or not _runs(toolbar[-1], SINGLE_CLICK_COMMAND):
+        return
+    views = next((position for position, item in enumerate(toolbar) if _cycles_views(item)), None)
+    if views is not None and views + 1 != len(toolbar) - 1:
+        toolbar.insert(views + 1, toolbar.pop())
 
 
 class Config:
@@ -662,6 +686,8 @@ class Config:
             _add_notes_button(stored)
         if version < 25:
             _add_single_click_button(stored)
+        if version < 26:
+            _move_single_click_button(stored)
         if version < 17:
             stored.pop("find_window_geometry", None)  # era de otra forma de colocar el panel, con otras medidas
         if version < 15:
@@ -702,3 +728,10 @@ class Config:
         with open(tmp, "w", encoding="utf-8") as fout:
             json.dump(self.data, fout, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
+
+
+def clamp_setting(value, limits: tuple[int, int], default: int) -> int:
+    """Un número de la configuración dentro de sus límites. Lo que no sea un entero, el de serie."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return default
+    return max(limits[0], min(limits[1], value))
