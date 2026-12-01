@@ -4492,20 +4492,45 @@ class MainWindow(ExtraCommands, QMainWindow):
                         lambda _r: self._push_undo({"kind": "created", "paths": [target]}))
 
     def _cmd_extract(self, cmd: commands.Command) -> None:
+        """Dónde: HERE (la carpeta abierta), TO=ruta, TO sin ruta (se pregunta) o, sin nada, el otro panel.
+        SUBFOLDER=no saca el contenido tal cual; SUBFOLDER=auto, en una carpeta con el nombre del comprimido salvo
+        si ya trae una sola carpeta con todo; sin él, siempre en una carpeta nueva."""
         files = [e.path for e in self.source.selected_entries() if archive.is_archive_file(e.path)]
         if not files:
             self.statusBar().showMessage(tr("Selecciona un comprimido"), 4000)
             return
-        target_dir = self.source.path if cmd.has("HERE") else self._writable_target()
+        if cmd.has("HERE"):
+            target_dir = self.source.path
+        elif cmd.get("TO"):
+            target_dir = cmd.get("TO")
+        elif cmd.has("TO"):
+            target_dir = QFileDialog.getExistingDirectory(self, tr("Extraer en"), self.source.path)
+            if not target_dir:
+                return
+        else:
+            target_dir = self._writable_target()
         if archive.split_archive_path(target_dir):
             raise OSError(tr("El destino está dentro de un comprimido"))
+        mode = (cmd.get("SUBFOLDER") or "yes").lower()
+        if mode not in ("yes", "no", "auto"):
+            raise ValueError(tr("Valor no admitido: SUBFOLDER={get}", get=cmd.get("SUBFOLDER")))
+        # Por comprimido, si se saca tal cual (sin carpeta nueva) o no.
+        as_is = {path: mode == "no" or (mode == "auto" and archive.single_folder(path) is not None) for path in files}
+        clashes = sorted({name for path in files if as_is[path] for name in archive.top_level_names(path)
+                          if os.path.lexists(os.path.join(target_dir, name))})
+        if clashes and not self._confirm(tr("Ya existe en {folder}: {names}\n¿Extraer igualmente? Se sustituirán los archivos con el mismo nombre.",
+                                            folder=target_dir, names=", ".join(clashes[:5]) + ("…" if len(clashes) > 5 else "")), dangerous=True):
+            return
 
         def work(sink):
             result = OpResult()
             for path in files:
-                stem = fsops._split_name(os.path.basename(path))[0]
-                folder = fsops.unique_name(target_dir, stem)
-                os.makedirs(folder)
+                if as_is[path]:
+                    folder = target_dir
+                else:
+                    stem = fsops._split_name(os.path.basename(path))[0]
+                    folder = fsops.unique_name(target_dir, stem)
+                    os.makedirs(folder)
                 archive.extract_to(path, "", folder, lambda _n: sink.check())
                 result.done += 1
             return result
@@ -4893,7 +4918,13 @@ class MainWindow(ExtraCommands, QMainWindow):
         add(tr("Eliminar definitivamente"), "Delete NORECYCLE", not in_archive, "deletepermanent")
         menu.addSeparator()
         if any(archive.is_archive_file(e.path) for e in entries):
-            add(tr("Extraer"), "Extract", icon="extract")
+            # Las mismas tres maneras que ofrece KDE en su menú, y además la de un programa de dos paneles: en el otro.
+            extract = menu.addMenu(themed("extract"), tr("Extraer"))
+            self._add_command(extract, tr("Extraer archivo comprimido aquí"), "Extract HERE SUBFOLDER=no", not in_archive)
+            self._add_command(extract, tr("Extraer archivo comprimido en…"), "Extract TO SUBFOLDER=auto")
+            self._add_command(extract, tr("Extraer archivo comprimido aquí, autodetectar subcarpeta"), "Extract HERE SUBFOLDER=auto", not in_archive)
+            extract.addSeparator()
+            self._add_command(extract, tr("Extraer en destino"), "Extract", self.dest is not None)
         add(tr("Comprimir en ZIP…"), "Archive", local, "addtozip")
         if images and local:
             tools = menu.addMenu(themed("show"), tr("Imagen"))

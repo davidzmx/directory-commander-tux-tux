@@ -188,6 +188,20 @@ def members_under(path: str, inner: str) -> list[Member]:
     return [m for m in list_members(path) if not inner or m.name == inner or m.name.startswith(prefix)]
 
 
+def top_level_names(path: str) -> list[str]:
+    """Lo que aparece al extraer el comprimido tal cual: los nombres de su primer nivel."""
+    return sorted({m.name.split("/")[0] for m in list_members(path)})
+
+
+def single_folder(path: str) -> str | None:
+    """La carpeta que lo contiene todo, si el comprimido trae solo una; si no, None."""
+    names = top_level_names(path)
+    if len(names) != 1:
+        return None
+    only = names[0]
+    return only if any(m.name.startswith(only + "/") or (m.name == only and m.is_dir) for m in list_members(path)) else None
+
+
 def extract_to(path: str, inner: str, dest_dir: str, on_chunk=None) -> list[str]:
     """Extrae un miembro o subárbol en dest_dir y devuelve las rutas creadas.
 

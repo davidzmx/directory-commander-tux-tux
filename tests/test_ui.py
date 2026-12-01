@@ -282,6 +282,76 @@ def test_archive_browse_and_extract_to_dest(window, tree):
     assert wait_until(lambda: (right / "dentro" / "x.txt").exists())
 
 
+def make_zip(path, members):
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, text in members.items():
+            zf.writestr(name, text)
+
+
+def test_extract_here_leaves_the_contents_as_they_are(window, tree):
+    left, _right = tree
+    make_zip(left / "suelto.zip", {"uno.txt": "1", "dentro/dos.txt": "2"})
+    assert wait_until(lambda: "suelto.zip" in names(window.source))
+    select(window.source, "suelto.zip")
+    window.run_command("Extract HERE SUBFOLDER=no")
+    assert wait_until(lambda: (left / "dentro" / "dos.txt").exists())
+    assert (left / "uno.txt").read_text() == "1"
+    assert not (left / "suelto").exists()
+
+
+def test_extract_here_autodetect_only_adds_a_folder_when_the_archive_has_none(window, tree):
+    left, _right = tree
+    make_zip(left / "proyecto.zip", {"proyecto-1.0/leeme.txt": "L", "proyecto-1.0/src/x.py": "X"})
+    make_zip(left / "fotos.zip", {"una.jpg": "1", "otra.jpg": "2"})
+    assert wait_until(lambda: "fotos.zip" in names(window.source))
+    select(window.source, "proyecto.zip", "fotos.zip")
+    window.run_command("Extract HERE SUBFOLDER=auto")
+    # Ya trae su carpeta: no se mete en otra. Archivos sueltos: van a una con el nombre del comprimido.
+    assert wait_until(lambda: (left / "proyecto-1.0" / "src" / "x.py").exists() and (left / "fotos" / "otra.jpg").exists())
+    assert not (left / "proyecto").exists()
+    assert not (left / "una.jpg").exists()
+
+
+def test_extract_to_asks_for_the_folder(window, tree, monkeypatch):
+    import types
+    from directory_commander_tux_tux.ui import main_window as main_window_module
+    left, right = tree
+    chosen = right / "elegida"
+    chosen.mkdir()
+    monkeypatch.setattr(main_window_module, "QFileDialog", types.SimpleNamespace(getExistingDirectory=lambda *a: str(chosen)))
+    make_zip(left / "fotos.zip", {"una.jpg": "1"})
+    assert wait_until(lambda: "fotos.zip" in names(window.source))
+    select(window.source, "fotos.zip")
+    window.run_command("Extract TO SUBFOLDER=auto")
+    assert wait_until(lambda: (chosen / "fotos" / "una.jpg").exists())
+
+
+def test_extracting_over_existing_files_asks_first(window, tree, monkeypatch):
+    left, _right = tree
+    make_zip(left / "pisa.zip", {"a.txt": "nuevo"})
+    assert wait_until(lambda: "pisa.zip" in names(window.source))
+    asked = []
+    monkeypatch.setattr(window, "_confirm", lambda question, **_k: asked.append(question) or False)
+    select(window.source, "pisa.zip")
+    window.run_command("Extract HERE SUBFOLDER=no")
+    assert len(asked) == 1 and "a.txt" in asked[0]
+    assert (left / "a.txt").read_text() == "A"
+    monkeypatch.setattr(window, "_confirm", lambda *_a, **_k: True)
+    window.run_command("Extract HERE SUBFOLDER=no")
+    assert wait_until(lambda: (left / "a.txt").read_text() == "nuevo")
+
+
+def test_the_extract_menu_offers_the_same_choices_as_kde(window, tree):
+    left, _right = tree
+    make_zip(left / "datos.zip", {"x.txt": "X"})
+    assert wait_until(lambda: "datos.zip" in names(window.source))
+    select(window.source, "datos.zip")
+    menu = window.build_file_menu(window.source)
+    extract = next(a.menu() for a in menu.actions() if a.text() == "Extraer")
+    assert labels(extract) == ["Extraer archivo comprimido aquí", "Extraer archivo comprimido en…",
+                               "Extraer archivo comprimido aquí, autodetectar subcarpeta", "Extraer en destino"]
+
+
 def test_create_zip_job(window, tree, monkeypatch):
     left, right = tree
     monkeypatch.setattr(window, "_ask_text", lambda *a: "paquete")

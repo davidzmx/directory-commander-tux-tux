@@ -38,7 +38,7 @@ KNOWN_ARGS: dict[str, set[str]] = {
     "favorites": {"ADD", "ADDDIALOG", "IMPORT", "EXPORT", "MENU", "EDIT", "SMART"},
     "cli": {"DOSPROMPT"},
     "archive": set(),
-    "extract": set(),
+    "extract": {"HERE", "TO", "SUBFOLDER"},
     "close": {"PROGRAM"},
     "filetype": {"NEW", "NEWMENU", "CONTEXTMENU"},
     "image": {"CONVERT", "HERE", "ROTATE", "REPLACE", "PRESERVEDATE", "ADDSUFFIX", "HEIGHT", "WIDTH",
