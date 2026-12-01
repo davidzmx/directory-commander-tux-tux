@@ -1942,7 +1942,8 @@ class FileView(QWidget):
         self.breadcrumb.apply_icons()
 
     def _set_default_columns(self) -> None:
-        widths = {"size": 72, "type": 92, "modified": 112, "attrs": 44, "free": 92, "used": 150, "filesystem": 130, "location": 260}
+        widths = {"size": 72, "type": 92, "modified": 112, "attrs": 44, "free": 92, "used": 150, "filesystem": 130, "location": 260,
+                  "dimensions": 96, "duration": 64, "taken": 112, "camera": 140, "artist": 140, "album": 140, "title": 160, "bitrate": 72}
         for column, (key, _) in enumerate(COLUMNS):
             if key in widths:
                 self.details.setColumnWidth(column, widths[key])
@@ -2026,9 +2027,13 @@ class FileView(QWidget):
         auto.setChecked(self.chosen_columns is None)
         auto.setEnabled(not fixed)
         labels = dict(COLUMNS)
+        metadata = None
         for key in folder_formats.OPTIONAL_COLUMNS:
+            if key in folder_formats.METADATA_COLUMNS and metadata is None:
+                metadata = menu.addMenu(tr("Metadatos"))  # se leen de cada archivo: solo las fotos, los vídeos y la música los tienen
+                metadata.setEnabled(not fixed)
             shown = not self.details.isColumnHidden(COLUMN_INDEX[key])
-            action = menu.addAction(labels[key], lambda k=key, s=shown: self._toggle_column(k, not s))
+            action = (metadata or menu).addAction(labels[key], lambda k=key, s=shown: self._toggle_column(k, not s))
             action.setCheckable(True)
             action.setChecked(shown)
             action.setEnabled(not fixed)
@@ -2628,7 +2633,7 @@ class FileView(QWidget):
         width = self.width() if width is None else width
         computer = self.path == COMPUTER_PATH
         if computer:
-            hidden = {"modified", "attrs", "location"}
+            hidden = {"modified", "attrs", "location", *folder_formats.METADATA_COLUMNS}
             # Se ocultan en este orden hasta que el nombre de la unidad quepa entero. Con anchos fijos,
             # no con columnWidth(): una columna oculta mide 0 y la siguiente pasada la volvería a mostrar.
             used = sum(DRIVE_COLUMN_WIDTHS.values()) + SIZE_COLUMN_WIDTH
@@ -2639,7 +2644,9 @@ class FileView(QWidget):
                 used -= column_width
         else:
             hidden = {"free", "used", "filesystem"} | ({"attrs", "type"} if is_results(self.path) else {"location"})
+            hidden |= set(folder_formats.METADATA_COLUMNS)  # solo si se eligen
             if self.chosen_columns is not None and not is_results(self.path):  # las elegidas se ven aunque el panel sea estrecho
+                hidden -= self.chosen_columns
                 hidden |= {key for key in folder_formats.OPTIONAL_COLUMNS if key not in self.chosen_columns}
             else:
                 for limit, key in ((440, "attrs"), (360, "type")):

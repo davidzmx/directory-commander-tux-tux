@@ -197,6 +197,7 @@ class TabSettingsPages:
         layout.addWidget(self._check("show_drive", tr("Mostrar la letra de unidad en la etiqueta de pestaña")))
         layout.addWidget(self._check("show_icons", tr("Mostrar iconos de carpeta")))
         layout.addWidget(self._check("show_index", tr("Mostrar índice de pestaña")))
+        layout.addWidget(self._check("tab_preview", tr("Al dejar el ratón sobre una pestaña, mostrar una vista previa de su contenido")))
         drag = self._check("drag_to_front", tr("Al arrastrar archivos sobre una pestaña, traerla al frente tras:"))
         self.drag_delay = _spin(settings["drag_delay_ms"], 0, 10000, " ms")
         self.drag_delay.setEnabled(drag.isChecked())

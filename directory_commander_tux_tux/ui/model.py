@@ -5,11 +5,11 @@ import os
 import shutil
 from collections import OrderedDict
 
-from PySide6.QtCore import QAbstractTableModel, QBuffer, QFileInfo, QIODevice, QMimeData, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QAbstractTableModel, QBuffer, QFileInfo, QIODevice, QMimeData, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileIconProvider
 
-from ..core import ai_metadata, archive, fsops, git_tools, media_info, remote, windows_shell
+from ..core import ai_metadata, archive, file_metadata, fsops, git_tools, media_info, remote, windows_shell
 from ..core.drives import DRIVE_GROUPS
 from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_results, list_dir, matches_content_type, matches_filter,
                             sort_entries)
@@ -22,7 +22,16 @@ EntryRole = Qt.ItemDataRole.UserRole + 1
 GenerationRole = Qt.ItemDataRole.UserRole + 2  # (prompt, workflow, programa) de una imagen o un vídeo generado con IA, o None
 GitRole = Qt.ItemDataRole.UserRole + 3  # (estado de git, si es el de lo que contiene una carpeta), o None
 COLUMNS = (("name", tr("Nombre")), ("size", tr("Tamaño")), ("type", tr("Tipo")), ("modified", tr("Modificación")), ("attrs", tr("Atrib")),
-           ("free", tr("Espacio Libre")), ("used", tr("Porcentaje Usado")), ("filesystem", tr("Sistema de Archivos")), ("location", tr("Ubicación")))
+           ("free", tr("Espacio Libre")), ("used", tr("Porcentaje Usado")), ("filesystem", tr("Sistema de Archivos")), ("location", tr("Ubicación")),
+           *((key, tr(label)) for key, label in file_metadata.COLUMNS))
+_METADATA = set(file_metadata.KEYS)
+COLUMN_KEYS = [key for key, _label in COLUMNS]
+
+
+def _image_size(path: str) -> tuple[int, int]:
+    """Las medidas de una imagen, leyendo solo su cabecera. (0, 0) si no se sabe."""
+    size = QImageReader(path).size()
+    return (size.width(), size.height()) if size.isValid() else (0, 0)
 IMAGE_EXTENSIONS = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()}
 THUMB_SIZE = 128
 MAX_THUMB_FILE = 200 * 1024 * 1024
@@ -243,6 +252,9 @@ class FileModel(QAbstractTableModel):
         self.ffmpeg_dir = ""
         self._generated: dict[tuple, bool] = {}  # por (ruta, fecha de modificación): sigue valiendo al volver a leer la carpeta
         self._generated_pending: set[tuple] = set()
+        self._metadata: dict[tuple, file_metadata.FileMetadata | None] = {}  # por (ruta, fecha, tamaño), como las marcas
+        self._metadata_pending: set[tuple] = set()
+        self._resort_timer = None
         self._dir_sizes: dict[str, int] = {}
         self._expanded: set[str] = set()
         self._children: dict[str, list[Entry]] = {}
@@ -298,6 +310,7 @@ class FileModel(QAbstractTableModel):
             self._probing.cancel()
             self._probing = None
         column, reverse = self._sort_column, self._sort_reverse
+        key = self._sort_key(column)
         self.show_hidden = show_hidden
         self.can_expand = self.expandable and not flat and not is_results(path)
         if path != self.path:
@@ -311,11 +324,11 @@ class FileModel(QAbstractTableModel):
 
         def work(sink):
             entries = list_dir(path, show_hidden, flat, lambda: sink.is_cancelled)
-            entries = sort_entries(entries, column, reverse)
+            entries = sort_entries(entries, column, reverse, key)
             children = {}
             for folder in expanded:
                 try:
-                    children[folder] = sort_entries(list_dir(folder, show_hidden), column, reverse)
+                    children[folder] = sort_entries(list_dir(folder, show_hidden), column, reverse, key)
                 except OSError:
                     continue  # la carpeta ya no existe: deja de estar desplegada
             try:
@@ -487,7 +500,8 @@ class FileModel(QAbstractTableModel):
         generation = self._generation
         path = entry.path
         show_hidden, column, reverse = self.show_hidden, self._sort_column, self._sort_reverse
-        run_bg(lambda _s: sort_entries(list_dir(path, show_hidden), column, reverse),
+        key = self._sort_key(column)
+        run_bg(lambda _s: sort_entries(list_dir(path, show_hidden), column, reverse, key),
                on_done=lambda children: self._children_loaded(generation, path, children),
                on_error=lambda exc: self.renameFailed.emit(str(exc)))
 
@@ -529,9 +543,13 @@ class FileModel(QAbstractTableModel):
     def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
         self._sort_column = COLUMNS[column][0]
         self._sort_reverse = order == Qt.SortOrder.DescendingOrder
+        key = self._sort_key(self._sort_column)
+        if self._sort_column in _METADATA:  # para ordenar hacen falta los de todos, no solo los de las filas que se ven
+            for entry in self._all:
+                self._file_metadata(entry)
         self.layoutAboutToBeChanged.emit()
-        self._all = sort_entries(self._all, self._sort_column, self._sort_reverse)
-        self._children = {p: sort_entries(c, self._sort_column, self._sort_reverse) for p, c in self._children.items()}
+        self._all = sort_entries(self._all, self._sort_column, self._sort_reverse, key)
+        self._children = {p: sort_entries(c, self._sort_column, self._sort_reverse, key) for p, c in self._children.items()}
         self._rows = self._build_rows()
         self.layoutChanged.emit()
 
@@ -614,6 +632,13 @@ class FileModel(QAbstractTableModel):
                 return entry.filesystem
             if column == "location":
                 return os.path.dirname(entry.path)
+            if column in _METADATA:
+                found = self._file_metadata(entry)
+                if found is None:
+                    return ""
+                if column == "taken":
+                    return format_time(found.taken, self.friendly_dates) if found.taken is not None else ""
+                return found.text(column)
             return entry.attrs
         if role == Qt.ItemDataRole.CheckStateRole and column == "name" and self.check_mode:
             return Qt.CheckState.Checked if entry.path in self.checked else Qt.CheckState.Unchecked
@@ -635,7 +660,7 @@ class FileModel(QAbstractTableModel):
             if entry.is_dir and column == "name":
                 return QColor(theme.current().dir_text)
             return None
-        if role == Qt.ItemDataRole.TextAlignmentRole and column in ("size", "free"):
+        if role == Qt.ItemDataRole.TextAlignmentRole and (column in ("size", "free") or column in file_metadata.RIGHT_ALIGNED):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if role == Qt.ItemDataRole.ToolTipRole:
             if column == "name":
@@ -927,6 +952,62 @@ class FileModel(QAbstractTableModel):
 
             run_bg(lambda _sink: _read_own_icon(path), on_done=ready, on_error=lambda _exc: ready([]), pool=_own_icon_pool)
         return _icons.icon(QFileIconProvider.IconType.File)
+
+    # --- columnas de metadatos ---
+    def _sort_key(self, column: str):
+        """La de una columna de metadatos: lo que aún no se ha leído va con lo que no tiene ese dato."""
+        if column not in _METADATA:
+            return None
+        known = self._metadata
+        empty = file_metadata.FileMetadata().sort_value(column)
+
+        def key(entry: Entry):
+            found = known.get((entry.path, entry.mtime, entry.size))
+            return (found.sort_value(column) if found is not None else empty, entry.natkey)
+
+        return key
+
+    def _file_metadata(self, entry: Entry) -> file_metadata.FileMetadata | None:
+        """Lo que se sabe de un archivo del equipo. La primera vez se pide en segundo plano y se da None: al llegar, se repinta su fila."""
+        key = (entry.path, entry.mtime, entry.size)
+        if key in self._metadata:
+            return self._metadata[key]
+        if (entry.is_dir or entry.in_archive or self._in_archive or remote.is_remote(entry.path) or key in self._metadata_pending
+                or not file_metadata.has_metadata(entry.extension)):
+            return None
+        self._metadata_pending.add(key)
+        if len(self._metadata) > MAX_REMEMBERED_MARKS:
+            self._metadata.clear()
+        path, ffmpeg_dir = entry.path, self.ffmpeg_dir
+
+        def found(value) -> None:
+            self._metadata_pending.discard(key)
+            self._metadata[key] = value
+            row = self.row_of(path)
+            if row >= 0:
+                self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1), [Qt.ItemDataRole.DisplayRole])
+            if self._sort_column in _METADATA:
+                self._resort_soon()
+
+        def failed(_exc) -> None:
+            self._metadata_pending.discard(key)
+            self._metadata[key] = None
+
+        run_bg(lambda _sink: file_metadata.read(path, ffmpeg_dir, _image_size), on_done=found, on_error=failed, pool=_thumb_pool)
+        return None
+
+    def _resort_soon(self) -> None:
+        """Con la lista ordenada por un metadato, cada uno que llega la reordena; se espera a que lleguen varios."""
+        if self._resort_timer is None:
+            self._resort_timer = QTimer(self)
+            self._resort_timer.setSingleShot(True)
+            self._resort_timer.setInterval(250)
+            self._resort_timer.timeout.connect(self._resort)
+        self._resort_timer.start()
+
+    def _resort(self) -> None:
+        if self._sort_column in _METADATA:
+            self.sort(COLUMN_KEYS.index(self._sort_column), Qt.SortOrder.DescendingOrder if self._sort_reverse else Qt.SortOrder.AscendingOrder)
 
     def _generation_mark(self, entry: Entry):
         """(prompt, workflow, programa), o None. Solo de los archivos del equipo: hay que leer sus metadatos, y se hace en segundo plano."""

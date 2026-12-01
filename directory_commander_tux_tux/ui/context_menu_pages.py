@@ -5,12 +5,19 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ..core import context_menu, windows_shell
+from ..core import context_menu, service_menus, windows_shell
 from ..core.context_menu import SEPARATOR, SHELL_ITEMS, SHELL_ITEMS_LABEL
 from ..core.i18n import tr
 
 KEY_ROLE = Qt.ItemDataRole.UserRole
 SEPARATOR_TEXT = "──────────"
+
+
+WINDOWS_MENUS = windows_shell.AVAILABLE  # las opciones salen del menú de Windows; si no, de los menús de servicio de KDE
+
+
+def _program(label: str, key: str) -> str:
+    return windows_shell.detect_program(label, key) if WINDOWS_MENUS else ""
 
 
 class MenuEditor(QWidget):
@@ -168,7 +175,10 @@ class ContextMenuPages:
         self.shell_list = ShellTreeWidget()
         self.shell_list.setEnabled(self.shell_items.isChecked())
         self.shell_items.toggled.connect(self.shell_list.setEnabled)
-        hint = QLabel(tr("Desmarca lo que no quieras ver. La lista muestra lo que ofrece la carpeta abierta y lo que tengas seleccionado al abrir las preferencias."))
+        hint = QLabel(tr("Desmarca lo que no quieras ver. La lista muestra lo que ofrece la carpeta abierta y lo que tengas seleccionado al abrir las preferencias.")
+                      if WINDOWS_MENUS else
+                      tr("Desmarca lo que no quieras ver. La lista muestra todas las opciones instaladas en los menús de servicio de KDE; "
+                         "cada una sale solo con los archivos para los que vale."))
         hint.setWordWrap(True)
         self.shell_page = QWidget()
         column = QVBoxLayout(self.shell_page)
@@ -176,8 +186,7 @@ class ContextMenuPages:
         column.addWidget(hint)
         column.addWidget(self.shell_list, 1)
         self.pages = [(tr("Menús contextuales"), menus)]
-        if windows_shell.AVAILABLE:
-            self.pages.append((tr("Otros programas"), self.shell_page))
+        self.pages.append((tr("Otros programas"), self.shell_page))
         self._show_shell_options({})
 
     def _show_shell_options(self, found: dict[str, str | tuple[str, str]]) -> None:
@@ -187,12 +196,10 @@ class ContextMenuPages:
             if isinstance(val, tuple):
                 labels[key] = val
             else:
-                prog = windows_shell.detect_program(val, key)
-                labels[key] = (val, prog)
+                labels[key] = (val, _program(val, key))
         for key, label in self.shell_hidden.items():
             if key not in labels:
-                prog = windows_shell.detect_program(label, key)
-                labels[key] = (label, prog)
+                labels[key] = (label, _program(label, key))
 
         for key, (label, prog) in sorted(labels.items(), key=lambda pair: pair[1][0].casefold()):
             item = ShellTreeWidgetItem([label, prog])
@@ -209,6 +216,11 @@ class ContextMenuPages:
         self.shell_loaded = True
         self.shell_hidden = self._current_hidden()
         found: dict[str, tuple[str, str]] = {}
+        if not WINDOWS_MENUS:
+            for action in service_menus.installed():
+                found[action.key] = ((f"{action.submenu} → " if action.submenu else "") + action.label, action.program)
+            self._show_shell_options(found)
+            return
         readers = []
         if self.sample_folder:
             readers.append(lambda: windows_shell.menu_for_folder(self.sample_folder))

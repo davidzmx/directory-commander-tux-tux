@@ -643,7 +643,7 @@ class FolderTree(QTreeWidget):
         if root:
             server = remote.server_of(root)
             user, host, port = remote.server_parts(server)
-            label = f"{user}@{host}" + ("" if port == remote.DEFAULT_PORT else f":{port}")
+            label = f"{user}@{host}" + ("" if port == remote.DEFAULT_PORTS[remote.protocol_of(server)] else f":{port}")
             self.remote_item = self._node(self, label, root, themed("remote"))
             self.remote_item.setToolTip(0, tr("En el servidor {server}", server=server))
             self.remote_item.setExpanded(True)

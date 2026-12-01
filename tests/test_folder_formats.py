@@ -77,7 +77,7 @@ def test_columns_chosen_in_a_folder_are_part_of_its_format(window, tree):
 def test_the_header_menu_chooses_columns(window, tree, monkeypatch):
     view = window.source
     view.resize(900, view.height())
-    assert wait_until(lambda: shown_columns(view) == set(folder_formats.OPTIONAL_COLUMNS))
+    assert wait_until(lambda: shown_columns(view) == {"size", "type", "modified", "attrs"})  # las de metadatos, solo si se eligen
     shown = []
 
     class Recorded(QMenu):

@@ -1,9 +1,10 @@
 """Añade a un menú de la aplicación las opciones del sistema y de otros programas instalados."""
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QMimeDatabase, Qt
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QLabel, QMenu, QWidgetAction
 
@@ -44,6 +45,26 @@ def bitmap_icon(handle: int) -> QIcon:
     return QIcon(QPixmap.fromImage(image))
 
 
+def selection_kinds(paths: list[str]) -> list[tuple[set[str], bool]]:
+    """De cada ruta, su tipo con todos de los que deriva, y si es una carpeta: lo que piden los menús de servicio de KDE."""
+    database = QMimeDatabase()
+    result = []
+    for path in paths:
+        is_dir = os.path.isdir(path)
+        kind = database.mimeTypeForFile(path)
+        kinds = {kind.name(), *kind.aliases(), *kind.allAncestors()}
+        if not is_dir:
+            kinds.add("application/octet-stream")  # del que derivan todos los archivos
+        result.append((kinds, is_dir))
+    return result
+
+
+def item_icon(item: ShellItem) -> QIcon:
+    if item.icon:
+        return QIcon(item.icon) if os.path.isabs(item.icon) else QIcon.fromTheme(item.icon)
+    return bitmap_icon(item.bitmap)
+
+
 def _insert_items(menu: QMenu, shell, items: list[ShellItem], before, on_error, first=None) -> None:
     """`first` añade opciones propias al principio de los submenús."""
     for item in items:
@@ -51,14 +72,14 @@ def _insert_items(menu: QMenu, shell, items: list[ShellItem], before, on_error, 
             menu.insertSeparator(before)
         elif item.submenu:
             submenu = QMenu(item.label, menu)
-            submenu.setIcon(bitmap_icon(item.bitmap))
+            submenu.setIcon(item_icon(item))
             placeholder = submenu.addAction(tr("(vacío)"))
             placeholder.setEnabled(False)
             submenu.aboutToShow.connect(lambda m=submenu, i=item: _fill_submenu(m, shell, i, on_error, first))
             menu.insertMenu(before, submenu)
             submenu.menuAction().setEnabled(item.enabled)
         else:
-            action = menu.addAction(bitmap_icon(item.bitmap), item.label)
+            action = menu.addAction(item_icon(item), item.label)
             action.setEnabled(item.enabled)
             if item.checked:
                 action.setCheckable(True)

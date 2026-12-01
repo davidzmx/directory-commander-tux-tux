@@ -28,7 +28,7 @@ COMMAND_POINTS = {"createfolder": "create_folder", "delete": "delete", "rename":
 NEED_SELECTION = {"delete", "rename", "setattr", "split", "join"}
 SORT_COLUMNS = {"name": "name", "size": "size", "sizeauto": "size", "sizekb": "size", "disksize": "size",
                 "disksizeauto": "size", "type": "type", "modified": "modified", "date": "modified", "attr": "attrs",
-                "attrs": "attrs"}
+                "attrs": "attrs", **{key: key for key in folder_formats.METADATA_COLUMNS}}
 MEGABYTE = 1024 * 1024
 
 
@@ -126,7 +126,7 @@ class ExtraCommands:
             raise ValueError(tr("Opción desconocida: {value}", value=value))
 
     def _set_columns(self, value: str) -> None:
-        """auto, o las que se ven además del nombre: size,type,modified,attrs."""
+        """auto, o las que se ven además del nombre: size,type,modified,attrs y las de metadatos (dimensions,duration,taken…)."""
         word = value.strip().lower()
         if word == "auto":
             self.source.set_chosen_columns(None)
@@ -149,7 +149,7 @@ class ExtraCommands:
         """Con el bloqueo activo, el otro panel repite el mismo movimiento relativo."""
         if not self.nav_lock or self._following or view is not self.source or self.dest is None or not previous:
             return
-        if any(path.startswith("sftp://") for path in (view.path, previous, self.dest.path)):
+        if any(remote.is_remote(path) for path in (view.path, previous, self.dest.path)):
             return  # entre un servidor y el equipo no hay un movimiento relativo que repetir
         try:
             relative = os.path.relpath(view.path, previous)

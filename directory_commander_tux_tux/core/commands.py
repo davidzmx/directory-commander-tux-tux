@@ -37,7 +37,7 @@ KNOWN_ARGS: dict[str, set[str]] = {
     "notes": set(),
     "favorites": {"ADD", "ADDDIALOG", "IMPORT", "EXPORT", "MENU", "EDIT", "SMART"},
     "cli": {"DOSPROMPT"},
-    "archive": set(),
+    "archive": {"FORMAT", "HERE"},
     "extract": {"HERE", "TO", "SUBFOLDER"},
     "close": {"PROGRAM"},
     "filetype": {"NEW", "NEWMENU", "CONTEXTMENU"},

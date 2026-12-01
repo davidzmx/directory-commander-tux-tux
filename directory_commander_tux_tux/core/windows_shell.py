@@ -43,6 +43,7 @@ class ShellItem:
     submenu: int = 0  # identificador del menú de Windows; sus elementos se leen al abrirlo
     position: int = 0
     program: str = ""
+    icon: str = ""  # en Linux, el nombre del icono del tema o su ruta
 
 
 _PROGRAM_CACHE: dict[str, str] = {}

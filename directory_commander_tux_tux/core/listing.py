@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from . import archive
+from .archive import REMOTE_PREFIXES
 from .i18n import tr
 
 _DIGITS = re.compile(r"(\d+)")
@@ -49,7 +50,7 @@ def path_states(paths: list[str], timeout: float = FOLDER_CHECK_SECONDS) -> dict
 
 
 def location_label(path: str) -> str:
-    if path.startswith("sftp://"):
+    if path.startswith(REMOTE_PREFIXES):
         from . import remote
         return remote.label(path)
     return COMPUTER_LABEL if path == COMPUTER_PATH else results_name(path) or path
@@ -237,7 +238,7 @@ def list_dir(path: str, show_hidden: bool = False, flat: bool = False, is_cancel
         return list_drives()
     if is_results(path):
         return _list_results(results_name(path))
-    if path.startswith("sftp://"):
+    if path.startswith(REMOTE_PREFIXES):
         from . import remote
         return remote.list_remote(path, show_hidden)
     location = archive.split_archive_path(path)
@@ -270,7 +271,7 @@ def _list_archive(archive_path: str, inner: str) -> list[Entry]:
 
 def has_visible_entries(entry: Entry, show_hidden: bool) -> bool:
     """Si una carpeta tiene algo que desplegar. Si no se puede saber, se responde que sí: al desplegarla se verá el motivo."""
-    if entry.path.startswith("sftp://"):
+    if entry.path.startswith(REMOTE_PREFIXES):
         return True  # preguntarle al servidor por cada carpeta haría muy lento el listado
     try:
         if entry.in_archive:
@@ -331,9 +332,9 @@ SORT_KEYS = {
 }
 
 
-def sort_entries(entries: list[Entry], column: str = "name", reverse: bool = False) -> list[Entry]:
-    """Ordena con las carpetas siempre primero, con independencia del sentido."""
-    key = SORT_KEYS[column]
+def sort_entries(entries: list[Entry], column: str = "name", reverse: bool = False, key=None) -> list[Entry]:
+    """Ordena con las carpetas siempre primero, con independencia del sentido. `key`, para una columna que no sale del propio listado."""
+    key = key or SORT_KEYS.get(column, SORT_KEYS["name"])
     folders = sorted((e for e in entries if e.is_dir), key=key, reverse=reverse)
     files = sorted((e for e in entries if not e.is_dir), key=key, reverse=reverse)
     return folders + files

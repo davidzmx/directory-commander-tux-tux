@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
                                QSizePolicy, QToolButton, QVBoxLayout)
 
-from ..core import fsops
+from ..core import fsops, remote
 from ..core.fsops import Action, Answer
 from ..core.i18n import tr
 from ..core.listing import entry_from_path, format_size
@@ -40,7 +40,7 @@ class _Info:
 
 
 def _describe(path: str) -> _Info:
-    if path.startswith("sftp://"):  # preguntarle al servidor desde la ventana la dejaría esperando si no responde
+    if remote.is_remote(path):  # preguntarle al servidor desde la ventana la dejaría esperando si no responde
         return _Info(QFileIconProvider().icon(QFileIconProvider.IconType.File), None, 0.0, tr("Archivo del servidor"))
     try:
         entry = entry_from_path(path)
@@ -81,7 +81,7 @@ def _text_page(path: str) -> QPixmap | None:
 
 
 def _thumbnail(path: str, info: _Info) -> QPixmap:
-    if path.startswith("sftp://"):
+    if remote.is_remote(path):
         return info.icon.pixmap(48, 48)
     try:
         if os.path.isfile(path) and os.path.getsize(path) <= _THUMB_MAX_BYTES:

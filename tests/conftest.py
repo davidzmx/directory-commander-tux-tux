@@ -34,6 +34,15 @@ def no_real_programs(monkeypatch):
     monkeypatch.setattr(open_external, "_use_xdg_open", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def no_real_service_menus(monkeypatch):
+    """Las opciones de otros programas de este escritorio no deben cambiar los menús de las pruebas, ni ninguna prueba lanzarlas."""
+    from directory_commander_tux_tux.core import service_menus
+
+    monkeypatch.setattr(service_menus, "installed", lambda: [])
+    monkeypatch.setattr(service_menus, "_launch", lambda argv, cwd: pytest.fail(f"Una prueba intentó ejecutar {argv[0]}"))
+
+
 @pytest.fixture
 def qapp_for_gc():
     from PySide6.QtWidgets import QApplication

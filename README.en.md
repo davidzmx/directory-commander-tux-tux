@@ -44,13 +44,14 @@ A **multi-pane file manager with built-in terminals and git**, for **Linux (KDE 
 
 ![The commit window, with the files to include and the command that will run](docs/capturas/en/commit.png)
 
-### Remote panes over SFTP and terminals over SSH
+### Remote panes over SFTP, FTP and FTPS, and terminals over SSH
 
 - Any pane can show a folder on a server: with the button on its bar, the right-click menu or File → Remote pane (SFTP)…, choose a saved profile or type a new connection. Its tab carries a server icon, its IP in brackets and a green light that blinks while the connection is alive and goes away if it is lost; that pane's folder tree shows it next to the server, and a terminal connected over SSH, on its bar. Its bar has a button to disconnect it, which takes it back to where it was. While it is connected, the connect button is disabled
 - You browse it like a local folder, and copy and move between a remote pane and a local one both ways, also by dragging. You can create folders and files, rename and delete; a server has no trash, so deleting is always permanent and always confirmed
 - The terminal of a remote pane opens on the server, over the same connection, follows its pane like the others and shows the IP on its bar. Its folder tree also shows the server's folders
 - Any terminal, also the general one or that of a local pane, can open on a server over SSH with the connect button on its bar, which offers the profiles and a new connection. While connected, its list of shells shows the profile and cannot be changed; the disconnect button takes it back to the local shell
 - SSH/SFTP profiles store server, port, user, password or key passphrase, private key or SSH agent, and start folder; they are managed in Preferences → SSH/SFTP, also reached from Settings → SSH/SFTP profiles…. When creating or editing one, «Test connection» checks the details without saving anything. The password can be given when creating the profile, and is not asked again. It goes to the system keyring (KWallet or GNOME Keyring on Linux, Credential Manager on Windows), never to the settings
+- Also over FTP: each profile picks its protocol, SFTP (over SSH), FTPS (FTP encrypted with TLS, starting as FTP on port 21) or unencrypted FTP, which warns that the password and files travel in plain sight. With FTPS the server's certificate is checked; for your own server with a self-made certificate, that can be turned off in its profile. Over FTP there is no terminal and no private keys: only a password. The server's MLSD listings are used and, if it has none, Unix- or Windows-style LIST listings; if the server allows it, a copy keeps the file's date
 - Sessions save remote tabs and, when loaded, connect them again with their profiles
 - If the server stops answering, the window does not wait: after 20 seconds it says the connection was lost, and it reconnects when another folder is opened
 - Quitting with SSH/SFTP connections open warns that they will be closed and asks to confirm, even if confirming on quit is turned off in the preferences
@@ -94,6 +95,7 @@ First stable version. Developed for personal use. What changes in each version i
 - Git marks in the list: M modified, A added, U untracked, R renamed, C conflicted; a folder with changes inside gets a dot, and what git ignores looks dimmer. Hovering a mark tells what it means. They are turned on in Preferences → Git integration
 - Details, list, icons, tiles, thumbnails and filmstrip views
   - In details, every column can be widened by dragging its edge, the name too, and the widths are remembered. Until it is changed by hand, the name takes the free space; right-clicking the header fits it to the pane again or fits each column to its contents
+  - Metadata columns, in the Metadata submenu of the header's right-click menu or with `Set COLUMNS=…`: dimensions, duration, date taken, camera, artist, album, title and bitrate. They are read in the background only from photos, videos and songs on this computer, and only while shown; you can sort by any of them. Like the other columns, they are part of the folder format
   - In list, each column is as wide as its longest name, up to a maximum (50 characters by default, configurable in Preferences → General, or unlimited). A longer name is cut in the middle with «…» and shown in full when hovering it
   - The thumbnail size is chosen in Preferences → General, from 64 to 256 pixels
   - Videos show four frames spread along the video and their duration, or a single frame, or their icon (Preferences → General). FFmpeg extracts them in the background, about a second per video, and they are remembered while the program is open
@@ -108,6 +110,7 @@ First stable version. Developed for personal use. What changes in each version i
 - Movable bars: drag them by their handle to another row, another edge or next to another bar, and the position is remembered. They can also be locked
 - Card when resting the mouse on a file: thumbnail, dimensions, duration, codecs, tags and cover
 - Double-click the tab bar to open a new tab
+- Hovering over a tab shows its path and a thumbnail of how its pane looks (turned off in Preferences → Tabs → Options)
 - Select by clicking the name; clicking elsewhere clears the selection. To go back to full-row selection: `Set FULLROWSELECT=Toggle` or the View menu
 - On Windows, the path starts at «This PC», which shows drives grouped by type (SSD, HDD, other, removable, optical and network), with capacity, free space, usage bar and file system
 - Folder tree with sections: Home, Favorites and the drives (the file system on Linux). On Linux, also Devices, like the desktop's places panel: the disks and partitions that can be opened, without the boot, Windows recovery or swap ones. Mounted ones carry a bar with the used space, like «File system», and their tooltip shows the device, the file system, where it is mounted, the size, the used and the free space; clicking one that is not mounted mounts it and opens it. It mounts like the desktop does, with UDisks over D-Bus: if the system requires the password, it asks for it in its own window. Its menu can unmount it and safely remove a USB drive. What is plugged in or mounted from another program appears by itself
@@ -121,11 +124,11 @@ First stable version. Developed for personal use. What changes in each version i
 - Drag files and folders between folders, panes and the tree: on the same drive it moves and to another it copies (Shift forces move and Ctrl copy). Dragging with the right button asks what to do: copy, move, create a shortcut or options from other programs, as in any file explorer. Dropping a folder on the tab bar opens it in a new tab
 - Progress window when copying or moving: current item, total, times, speed graph, skip, pause and unattended mode
 - Batch rename with preview: text, wildcards, regex, `[#]` numbering, case and presets
-- ZIP, TAR and variants: they open with the system program or, depending on preferences, are browsed like folders (read-only). ZIP extraction and creation
+- ZIP, TAR and variants: they open with the system program or, depending on preferences, are browsed like folders (read-only). Extraction, and creation of ZIP and, on Linux, also TAR.GZ
 - Search files by name, text, type, date, time and size, in several folders, subfolders and archives, with exclusions. It has advanced AND/OR rules, templates and history. It appears in a separate window, in one or two columns, or at the bottom of the main window, and results open in a new tab, like any other folder
 - Synchronize two folders and find duplicates
 - Information when hovering over files and folders
-- On Windows, context menus include options from the system and other installed programs. Menus can be sorted and trimmed in the preferences
+- Context menus include options from other installed programs: on Windows, the system ones; on Linux, those of KDE service menus. Menus can be sorted and trimmed in the preferences
 - «Open with» in a file's menu: on Windows, the system's; on Linux, the programs installed for that file type
 - Folder sizes, hashes (MD5, SHA-1, SHA-256, SHA-512, BLAKE2b) and image and text viewer (images can open in the internal viewer or in the system application)
 - Cropping in the image viewer: select a part with the mouse and save it as a new image

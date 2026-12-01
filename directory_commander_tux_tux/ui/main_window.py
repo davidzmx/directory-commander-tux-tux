@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
-from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, shells, styles, tab_settings, windows_shell
+from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, shells, styles, tab_settings, windows_shell
 from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
@@ -35,7 +35,7 @@ from .favorites_pages import AddFavoriteDialog
 from .file_view import Breadcrumb, DiskMeter, FileView, FolderList
 from .hover_card import read_image_info
 from .code_view import is_json, is_markdown
-from .shell_menu import LAST_GROUP, add_section, add_shell_items, menu_text, tidy_separators
+from .shell_menu import LAST_GROUP, add_section, add_shell_items, menu_text, selection_kinds, tidy_separators
 from .drag_drop import accept_drop
 from .replace_dialog import ReplaceDialog
 from . import sftp, udisks
@@ -55,6 +55,8 @@ from .git_bar import GitBar
 from .utility_panels import DupePanel, JobsPanel, LogPanel, SyncPanel, UtilityPanel
 from ..core import i18n
 from ..core.i18n import N_, tr
+
+WINDOWS_MENUS = windows_shell.AVAILABLE  # las opciones de otros programas salen del menú de Windows; si no, de los de KDE
 
 # (menú, etiqueta, icono, atajos, comando, solo cuando el foco está en los paneles)
 MENU_ITEMS = [
@@ -1388,7 +1390,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         terminal = self.terminals[index]
         number = lambda: self.terminals.index(terminal)  # noqa: E731 - al cerrar otro panel puede cambiar
         connected = bool(terminal.server)
-        profiles = sftp.profiles(self.config)
+        profiles = [profile for profile in sftp.profiles(self.config) if profile.protocol == "sftp"]  # por FTP no hay terminal
         for profile in profiles:
             action = menu.addAction(themed("remote"), profile.name, lambda p=profile: self._ssh_chosen(number(), p))
             action.setToolTip(profile.server)
@@ -1515,7 +1517,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             if profile is not None:
                 terminal = self.terminals[index]
                 QTimer.singleShot(0, lambda: terminal in self.terminals and self.connect_terminal(self.terminals.index(terminal), profile))
-        elif remote.is_remote(path) and remote.is_connected(remote.server_of(path)):
+        elif remote.has_shell(path) and remote.is_connected(remote.server_of(path)):
             return path  # se abre en el servidor
         return path if os.path.isdir(path) else platform_utils.home_dir()
 
@@ -2814,8 +2816,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         for index, terminal in enumerate(self.terminals):
             group = active if index == GENERAL_TERMINAL or index in self._terminal_only else self.groups[index]
             path = group.current.path if group.current is not None else ""
-            if remote.is_remote(path) and not remote.is_connected(remote.server_of(path)):
-                continue
+            if remote.is_remote(path) and not (remote.has_shell(path) and remote.is_connected(remote.server_of(path))):
+                continue  # sin conexión, o por FTP, que no tiene terminal: se queda donde estaba
             if not remote.is_remote(path) and not os.path.isdir(path):
                 continue
             if terminal.session is not None and terminal.server != remote.server_of(path):
@@ -3966,7 +3968,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         else:
             profile = remote.find_profile(self.config.get(sftp.PROFILES_KEY), key)
             if profile is None:
-                raise ValueError(tr("No hay ningún perfil SSH/SFTP llamado «{name}»", name=key))
+                raise ValueError(tr("No hay ningún perfil de conexión llamado «{name}»", name=key))
             self.connect_remote(profile, self.source)
 
     def build_sftp_menu(self, view: FileView) -> QMenu:
@@ -4495,18 +4497,22 @@ class MainWindow(ExtraCommands, QMainWindow):
             return
         if any(archive.is_inside_archive(p) for p in paths):
             raise OSError(tr("Extrae primero los archivos del comprimido"))
+        kind = (cmd.get("FORMAT") or "zip").lower().lstrip(".")
+        if kind not in ("zip", "tar.gz"):
+            raise ValueError(tr("Valor no admitido: FORMAT={value}", value=cmd.get("FORMAT")))
+        suffix, create = (".zip", archive.create_zip) if kind == "zip" else (".tar.gz", archive.create_tar_gz)
         target_dir = self.source.path if cmd.has("HERE") else self._writable_target()
-        default =(os.path.basename(paths[0]) if len(paths) == 1 else tr("Archivos")) + ".zip"
-        name = self._ask_text(tr("Comprimir"), tr("Nombre del ZIP (en {target_dir}):", target_dir=target_dir), default)
+        default = (os.path.basename(paths[0]) if len(paths) == 1 else tr("Archivos")) + suffix
+        name = self._ask_text(tr("Comprimir"), tr("Nombre del {format} (en {target_dir}):", format=kind.upper(), target_dir=target_dir), default)
         if not name:
             return
         reason = fsops.validate_name(name)
         if reason:
             raise ValueError(reason)
-        target = fsops.unique_name(target_dir, name if name.lower().endswith(".zip") else name + ".zip")
+        target = fsops.unique_name(target_dir, name if name.lower().endswith(suffix) else name + suffix)
 
         def work(sink):
-            archive.create_zip(paths, target, lambda _n: sink.check())
+            create(paths, target, lambda _n: sink.check())
             return OpResult(done=len(paths))
 
         self.jobs.start(tr("Comprimir en {basename}", basename=os.path.basename(target)), work,
@@ -4723,7 +4729,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         """Las conexiones SSH/SFTP que se cerrarán al salir, como usuario@servidor."""
         servers = set(remote.active_servers())
         servers.update(terminal.server for terminal in self.terminals if terminal.server)
-        return [server.removesuffix(f":{remote.DEFAULT_PORT}") for server in sorted(servers)]
+        return [remote.short_server(server) for server in sorted(servers)]
 
     def _confirm_exit(self, always: bool = False) -> bool:
         """Con conexiones abiertas se pregunta siempre: se van a cerrar. Lo demás, según las preferencias."""
@@ -4947,6 +4953,8 @@ class MainWindow(ExtraCommands, QMainWindow):
             extract.addSeparator()
             self._add_command(extract, tr("Extraer en destino"), "Extract", self.dest is not None)
         add(tr("Comprimir en ZIP…"), "Archive", local, "addtozip")
+        if sys.platform != "win32":
+            add(tr("Comprimir en TAR.GZ…"), "Archive FORMAT=tar.gz", local, "addtozip")
         if images and local:
             tools = menu.addMenu(themed("show"), tr("Imagen"))
             self._add_command(tools, tr("Convertir…"), "Image CONVERT")
@@ -5083,16 +5091,23 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _show_file_menu(self, view: FileView, position) -> None:
         self._view_activated(view)
         paths = [e.path for e in view.selected_entries()]
-        usable = paths and not any(archive.is_inside_archive(p) for p in paths)
+        usable = paths and not any(archive.is_inside_archive(p) or remote.is_remote(p) for p in paths)
         self._exec_with_shell_items(self.build_file_menu(view), position,
-                                    (lambda window: windows_shell.menu_for_items(paths, window)) if usable else None)
+                                    (lambda window: self._system_menu(paths, window)) if usable else None)
 
     def _show_folder_menu(self, view: FileView, position) -> None:
         self._view_activated(view)
         path = view.path
-        usable = path != COMPUTER_PATH and not is_results(path) and archive.split_archive_path(path) is None
+        usable = path != COMPUTER_PATH and not is_results(path) and archive.split_archive_path(path) is None and not remote.is_remote(path)
         self._exec_with_shell_items(self.build_folder_menu(view), position,
-                                    (lambda window: windows_shell.menu_for_folder(path, window)) if usable else None)
+                                    (lambda window: self._system_menu([path], window, folder=True)) if usable else None)
+
+    def _system_menu(self, paths: list[str], window: int, folder: bool = False):
+        """Las opciones de otros programas: en Windows, el menú del sistema; en Linux, los menús de servicio de KDE."""
+        if WINDOWS_MENUS:
+            return windows_shell.menu_for_folder(paths[0], window) if folder else windows_shell.menu_for_items(paths, window)
+        hidden = context_menu.normalize(self.config.get("context_menus"))["shell_hidden"]
+        return service_menus.menu_for(paths, selection_kinds(paths), hidden)
 
     def _exec_with_shell_items(self, menu: QMenu, position, create) -> None:
         """Muestra el menú con las opciones del sistema y de otros programas, si están activadas y disponibles."""

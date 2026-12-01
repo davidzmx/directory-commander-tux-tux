@@ -19,6 +19,7 @@ from .background import run_bg
 PROFILES_KEY = "ssh_profiles"  # sirven para los paneles remotos (SFTP) y para las terminales (SSH)
 OPEN_KEY, PREVIEW_KEY, PREVIEW_MB_KEY, UPLOAD_KEY = "sftp_open_files", "sftp_preview", "sftp_preview_mb", "sftp_upload"
 _AUTH_LABELS = (("password", N_("Contraseña")), ("key", N_("Clave privada")), ("agent", N_("Agente SSH o claves de ~/.ssh")))
+_PROTOCOL_LABELS = (("sftp", N_("SFTP (por SSH)")), ("ftps", N_("FTPS (FTP cifrado con TLS)")), ("ftp", N_("FTP sin cifrar")))
 _session_passwords: dict[str, str] = {}  # las escritas al conectar: duran hasta cerrar el programa
 
 
@@ -53,14 +54,19 @@ class ProfileDialog(QDialog):
 
     def __init__(self, profile: remote.Profile | None = None, quick: bool = False, taken=(), parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle(tr("Conexión nueva") if quick else tr("Perfil SSH/SFTP"))
+        self.setWindowTitle(tr("Conexión nueva") if quick else tr("Perfil de conexión"))
         self._taken = {name.casefold() for name in taken}
         self.name = QLineEdit(profile.name if profile else "")
+        self.protocol = QComboBox()
+        for value, label in _PROTOCOL_LABELS:
+            self.protocol.addItem(tr(label), value)
+        self.protocol.setCurrentIndex(max(0, self.protocol.findData(profile.protocol if profile else "sftp")))
+        self._protocol = self.protocol.currentData()
         self.host = QLineEdit(profile.host if profile else "")
         self.host.setPlaceholderText(tr("servidor.ejemplo.org o 192.168.1.10"))
         self.port = QSpinBox()
         self.port.setRange(1, 65535)
-        self.port.setValue(profile.port if profile else remote.DEFAULT_PORT)
+        self.port.setValue(profile.port if profile else remote.DEFAULT_PORTS[self._protocol])
         self.user = QLineEdit(profile.user if profile else "")
         self.auth = QComboBox()
         for value, label in _AUTH_LABELS:
@@ -80,6 +86,13 @@ class ProfileDialog(QDialog):
         self.password.setPlaceholderText(tr("Déjala vacía para no cambiar la guardada") if profile else tr("Si la dejas vacía, se pide al conectar"))
         self.save_password = QCheckBox(tr("Guardar la contraseña en el llavero del sistema"))
         self.save_password.setChecked(profile.save_password if profile else True)
+        self.verify_cert = QCheckBox(tr("Comprobar el certificado del servidor"))
+        self.verify_cert.setToolTip(tr("Desactívalo solo con un servidor tuyo que tenga un certificado hecho por ti mismo"))
+        self.verify_cert.setChecked(profile.verify_cert if profile else True)
+        self.plain_warning = QLabel(tr("Con FTP sin cifrar, la contraseña y los archivos viajan a la vista de cualquiera que esté en la red. "
+                                       "Úsalo solo en una red de confianza, o elige FTPS si el servidor lo admite."))
+        self.plain_warning.setWordWrap(True)
+        self.plain_warning.setObjectName("notice")
         self.save_profile = QCheckBox(tr("Guardar como perfil"))
         self.save_profile.setChecked(True)
         self.save_profile.setVisible(quick)
@@ -88,16 +101,21 @@ class ProfileDialog(QDialog):
         self.notice.setWordWrap(True)
         form = QFormLayout()
         form.addRow(tr("Nombre:"), self.name)
+        form.addRow(tr("Protocolo:"), self.protocol)
         form.addRow(tr("Servidor:"), self.host)
         form.addRow(tr("Puerto:"), self.port)
         form.addRow(tr("Usuario:"), self.user)
         form.addRow(tr("Identificarse con:"), self.auth)
-        form.addRow(tr("Clave privada:"), key_row)
+        self.key_label = QLabel(tr("Clave privada:"))
+        form.addRow(self.key_label, key_row)
+        self.key_row = key_row
         self.password_label = QLabel(tr("Contraseña:"))
         form.addRow(self.password_label, self.password)
         form.addRow(tr("Carpeta inicial:"), self.folder)
+        form.addRow("", self.verify_cert)
         form.addRow("", self.save_password)
         form.addRow("", self.save_profile)
+        self.form = form
         self._stored = profile  # para probar sin volver a escribir la contraseña guardada
         self.test_button = QPushButton(tr("Probar conexión"))
         self.test_button.setToolTip(tr("Conecta con estos datos y se desconecta, sin guardar nada"))
@@ -116,12 +134,29 @@ class ProfileDialog(QDialog):
         bottom.addWidget(buttons)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.plain_warning)
         layout.addWidget(self.test_result)
         layout.addWidget(self.notice)
         layout.addLayout(bottom)
         self.auth.currentIndexChanged.connect(self._auth_changed)
-        self._auth_changed()
+        self.protocol.currentIndexChanged.connect(self._protocol_changed)
+        self._protocol_changed()
         self.notice.hide()
+
+    def _protocol_changed(self) -> None:
+        """Por FTP solo hay contraseña, y no hay claves ni agente SSH. El puerto cambia con el protocolo si era el de siempre del anterior."""
+        protocol = self.protocol.currentData()
+        if self.port.value() == remote.DEFAULT_PORTS[self._protocol]:
+            self.port.setValue(remote.DEFAULT_PORTS[protocol])
+        self._protocol = protocol
+        ssh = protocol == "sftp"
+        if not ssh:
+            self.auth.setCurrentIndex(self.auth.findData("password"))
+        self.form.setRowVisible(self.auth, ssh)
+        self.form.setRowVisible(self.key_row, ssh)
+        self.form.setRowVisible(self.verify_cert, protocol == "ftps")
+        self.plain_warning.setVisible(protocol == "ftp")
+        self._auth_changed()
 
     def _auth_changed(self) -> None:
         kind = self.auth.currentData()
@@ -144,9 +179,10 @@ class ProfileDialog(QDialog):
     def profile(self) -> remote.Profile | None:
         host = self.host.text().strip()
         name = self.name.text().strip() or f"{self.user.text().strip()}@{host}"
-        return remote.profile_from({"name": name, "host": host, "port": self.port.value(), "user": self.user.text().strip(), "auth": self.auth.currentData(),
-                                    "key_file": self.key_file.text().strip(), "folder": self.folder.text().strip(),
-                                    "save_password": self.save_password.isChecked()})
+        return remote.profile_from({"name": name, "protocol": self.protocol.currentData(), "host": host, "port": self.port.value(),
+                                    "user": self.user.text().strip(), "auth": self.auth.currentData(), "key_file": self.key_file.text().strip(),
+                                    "folder": self.folder.text().strip(), "save_password": self.save_password.isChecked(),
+                                    "verify_cert": self.verify_cert.isChecked()})
 
     def _problem(self, profile: remote.Profile | None) -> str:
         if profile is None:
@@ -297,7 +333,7 @@ class SftpPage(QWidget):
                          "se comprueban con ~/.ssh/known_hosts, y las que aceptes se añaden ahí."))
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(tr("Perfiles de conexión, para los paneles remotos (SFTP) y las terminales (SSH):")))
+        layout.addWidget(QLabel(tr("Perfiles de conexión, para los paneles remotos (SFTP, FTP y FTPS) y las terminales (SSH):")))
         layout.addLayout(row, 1)
         layout.addWidget(self.open_files)
         layout.addLayout(upload_row)
@@ -309,8 +345,13 @@ class SftpPage(QWidget):
         self._update_buttons()
 
     def _add_item(self, profile: remote.Profile) -> None:
-        item = QListWidgetItem(f"{profile.name}  —  {profile.server}")
+        item = QListWidgetItem(self._item_text(profile))
         self.list.addItem(item)
+
+    @staticmethod
+    def _item_text(profile: remote.Profile) -> str:
+        server = profile.server if profile.protocol == "sftp" else profile.server.partition("://")[2]
+        return f"{profile.name}  —  {profile.protocol.upper()}  {server}"
 
     def _update_buttons(self, *_args) -> None:
         chosen = self.list.currentRow() >= 0
@@ -338,7 +379,7 @@ class SftpPage(QWidget):
                 self._forgotten.add(old.server)
             self._remember_password(new, dialog.typed_password())
             self._profiles[row] = new
-            self.list.item(row).setText(f"{new.name}  —  {new.server}")
+            self.list.item(row).setText(self._item_text(new))
 
     def remove(self) -> None:
         row = self.list.currentRow()

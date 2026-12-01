@@ -16,6 +16,8 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from .i18n import tr
 
+REMOTE_PREFIXES = ("sftp://", "ftp://", "ftps://")  # las rutas de los paneles remotos: ver `remote`
+
 ZIP_SUFFIXES = (".zip", ".cbz", ".jar", ".apk", ".epub")
 TAR_SUFFIXES = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 TOOL_SUFFIXES = (".rar", ".7z")  # Python no sabe leerlos: los lee bsdtar, que Windows ya trae como tar.exe
@@ -68,7 +70,7 @@ def is_archive_file(path: str) -> bool:
 
 def split_archive_path(path: str) -> tuple[str, str] | None:
     """Separa `dir/a.zip/x/y` en (`dir/a.zip`, `x/y`). None si no pasa por un comprimido."""
-    if path.startswith("sftp://"):
+    if path.startswith(REMOTE_PREFIXES):
         return None  # una carpeta de un servidor: los comprimidos de allí no se abren como carpetas
     current = os.path.normpath(path)
     inner: list[str] = []
@@ -362,6 +364,50 @@ def create_zip(sources: list[str], dest_zip: str, on_chunk=None) -> None:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def create_tar_gz(sources: list[str], dest_tar: str, on_chunk=None) -> None:
+    """Crea un TAR.GZ de forma atómica. Guarda permisos y enlaces simbólicos como tales, sin seguirlos."""
+    tmp = dest_tar + ".detuxpart"
+    try:
+        with tarfile.open(tmp, "w:gz") as tf:
+            for src in sources:
+                root_parent = os.path.dirname(os.path.abspath(src))
+                for file_path in _iter_entries(src):
+                    info = tf.gettarinfo(file_path, os.path.relpath(file_path, root_parent).replace(os.sep, "/"))
+                    if info.isreg():
+                        with open(file_path, "rb") as fin:
+                            tf.addfile(info, _Progress(fin, on_chunk))
+                    else:
+                        tf.addfile(info)
+        os.replace(tmp, dest_tar)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+class _Progress:
+    """Un archivo abierto que avisa de cada trozo leído, para poder cancelar a mitad de un archivo grande."""
+
+    def __init__(self, handle, on_chunk) -> None:
+        self.handle, self.on_chunk = handle, on_chunk
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self.handle.read(size)
+        if chunk and self.on_chunk:
+            self.on_chunk(len(chunk))
+        return chunk
+
+
+def _iter_entries(src: str):
+    """Todo lo que va en un TAR: también las carpetas, para que conserven sus permisos, y los enlaces, sin entrar en ellos."""
+    yield src
+    if not os.path.isdir(src) or os.path.islink(src):
+        return
+    for root, dirs, files in os.walk(src, followlinks=False):
+        for name in sorted(dirs) + sorted(files):
+            yield os.path.join(root, name)
 
 
 def _iter_files(src: str):

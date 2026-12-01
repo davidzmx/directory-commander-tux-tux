@@ -64,6 +64,15 @@ def tree(tmp_path):
     return left, right
 
 
+@pytest.fixture(autouse=True)
+def windows_menus(monkeypatch):
+    """Las pruebas de las opciones de otros programas dan su propio menú de Windows, también en Linux; las de KDE lo cambian."""
+    from directory_commander_tux_tux.ui import context_menu_pages, main_window as main_window_module
+
+    monkeypatch.setattr(main_window_module, "WINDOWS_MENUS", True)
+    monkeypatch.setattr(context_menu_pages, "WINDOWS_MENUS", True)
+
+
 @pytest.fixture
 def window(app, tmp_path, tree, monkeypatch):
     left, right = tree
@@ -359,6 +368,42 @@ def test_create_zip_job(window, tree, monkeypatch):
     window.run_command("Archive")
     assert wait_until(lambda: (right / "paquete.zip").exists())
     assert zipfile.ZipFile(right / "paquete.zip").namelist() == ["a.txt"]
+
+
+def test_create_tar_gz_job_keeps_folders_and_links(window, tree, monkeypatch):
+    import tarfile
+
+    left, right = tree
+    if sys.platform != "win32":
+        os.symlink("c.txt", left / "subcarpeta" / "enlace")
+    monkeypatch.setattr(window, "_ask_text", lambda *a: "paquete")
+    select(window.source, "a.txt", "subcarpeta")
+    window.run_command("Archive FORMAT=tar.gz")
+    assert wait_until(lambda: (right / "paquete.tar.gz").exists())
+    with tarfile.open(right / "paquete.tar.gz") as tar:
+        members = {m.name: m for m in tar.getmembers()}
+        assert tar.extractfile("a.txt").read() == b"A"
+    assert {"a.txt", "subcarpeta", "subcarpeta/c.txt"} <= set(members)
+    assert members["subcarpeta"].isdir()
+    if sys.platform != "win32":
+        assert members["subcarpeta/enlace"].issym() and members["subcarpeta/enlace"].linkname == "c.txt"
+    assert not list(right.glob("*.detuxpart"))
+
+
+def test_archive_rejects_an_unknown_format(window, monkeypatch):
+    errors = []
+    monkeypatch.setattr("directory_commander_tux_tux.ui.main_window.QMessageBox.warning", lambda *a: errors.append(a[2]))
+    monkeypatch.setattr(window, "_ask_text", lambda *a: pytest.fail("no debe preguntar el nombre"))
+    select(window.source, "a.txt")
+    window.run_command("Archive FORMAT=rar")
+    assert errors == ["Valor no admitido: FORMAT=rar"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="En Windows ya está el menú del sistema")
+def test_the_file_menu_offers_tar_gz_on_linux(window):
+    select(window.source, "a.txt")
+    texts = [a.text() for a in window.build_file_menu(window.source).actions()]
+    assert texts.index("Comprimir en TAR.GZ…") == texts.index("Comprimir en ZIP…") + 1
 
 
 def test_get_sizes(window):
@@ -3785,7 +3830,7 @@ def test_preferences_pages_roundtrip(app):
                               "same_size": True, "same_size_mode": "fixed", "fixed_size": 77, "selected_click": "previous",
                               "drag_delay_ms": 300, "vertical_auto_width": True, "show_index": True, "shrink": True}}
     dialog = PreferencesDialog(config)
-    assert dialog.pages.count() == (21 if windows_shell.AVAILABLE else 20)  # con la de SFTP y General en cinco
+    assert dialog.pages.count() == 21  # con la de SFTP, General en cinco y la de otros programas
     dialog.apply_to(config)
     assert config["folder_tabs"] == {**tab_settings.DEFAULTS, **config["folder_tabs"]}
     saved = config["folder_tabs"]
@@ -5407,6 +5452,73 @@ def test_file_menu_includes_other_programs_for_the_selection(window, menu_shown,
     window._show_file_menu(window.source, QPoint(1, 1))
     assert calls == [[window.source.selected_entries()[0].path]]
     assert "&Otro programa" in menu_shown[0] and shell.closed
+
+
+def kde_action(key, label, mimes, **extra):
+    from directory_commander_tux_tux.core.service_menus import ServiceAction
+
+    return ServiceAction(key=key, label=label, icon="", exec_line="programa %F", program="programa", mimes=mimes, **extra)
+
+
+def submenu_labels(menu, title):
+    submenu = next(a.menu() for a in menu.actions() if a.menu() and a.text() == title)
+    submenu.aboutToShow.emit()
+    return [a.text() for a in submenu.actions()]
+
+
+def test_linux_menus_offer_the_kde_service_menus_for_the_selection(window, monkeypatch):
+    from directory_commander_tux_tux.core import service_menus
+    from directory_commander_tux_tux.ui import main_window as main_window_module
+
+    monkeypatch.setattr(main_window_module, "WINDOWS_MENUS", False)
+    monkeypatch.setattr(service_menus, "installed", lambda: [
+        kde_action("texto.desktop/a", "Para textos", ["text/plain"]),
+        kde_action("carpetas.desktop/a", "Para carpetas", ["inode/directory"]),
+        kde_action("arriba.desktop/a", "Arriba del todo", ["all/allfiles"], top_level=True),
+        kde_action("imagen.desktop/a", "Para imágenes", ["image/*"])])
+    launched = []
+    monkeypatch.setattr(service_menus, "_launch", lambda argv, cwd: launched.append(argv))
+    menus = []
+    monkeypatch.setattr(window, "_run_menu", lambda menu, _position: menus.append(menu))
+    select(window.source, "a.txt")
+    window._show_file_menu(window.source, QPoint(1, 1))
+    texts = [a.text() for a in menus[0].actions()]
+    assert "Arriba del todo" in texts and "Acciones" in texts
+    assert texts.index("Acciones") < texts.index("Atributos…")
+    assert submenu_labels(menus[0], "Acciones") == ["Para textos"]
+    next(a for a in menus[0].actions() if a.text() == "Arriba del todo").trigger()
+    assert launched == [["programa", os.path.join(window.source.path, "a.txt")]]
+
+    window._show_folder_menu(window.source, QPoint(1, 1))
+    assert submenu_labels(menus[1], "Acciones") == ["Para carpetas"]
+
+
+def test_linux_menus_leave_out_the_hidden_options_also_inside_submenus(window, monkeypatch):
+    from directory_commander_tux_tux.core import service_menus
+    from directory_commander_tux_tux.ui import main_window as main_window_module
+
+    monkeypatch.setattr(main_window_module, "WINDOWS_MENUS", False)
+    monkeypatch.setattr(service_menus, "installed", lambda: [kde_action("uno.desktop/a", "Uno", ["all/all"]),
+                                                             kde_action("dos.desktop/a", "Dos", ["all/all"])])
+    window.config["context_menus"] = {"shell_hidden": {"uno.desktop/a": "Uno"}}
+    menus = []
+    monkeypatch.setattr(window, "_run_menu", lambda menu, _position: menus.append(menu))
+    select(window.source, "a.txt")
+    window._show_file_menu(window.source, QPoint(1, 1))
+    assert submenu_labels(menus[0], "Acciones") == ["Dos"]
+
+
+def test_preferences_list_the_installed_kde_options_on_linux(window, monkeypatch):
+    from directory_commander_tux_tux.core import service_menus
+    from directory_commander_tux_tux.ui import context_menu_pages
+
+    monkeypatch.setattr(context_menu_pages, "WINDOWS_MENUS", False)
+    monkeypatch.setattr(service_menus, "installed", lambda: [kde_action("uno.desktop/a", "Uno", ["all/all"], submenu="Grupo")])
+    dialog = PreferencesDialog(window.config, window)
+    dialog.menus.load_shell_options()
+    item = dialog.menus.shell_list.item(0)
+    from directory_commander_tux_tux.ui.context_menu_pages import KEY_ROLE
+    assert (item.text(), item.data(KEY_ROLE)) == ("Grupo → Uno", "uno.desktop/a")
 
 
 def test_preference_turns_other_programs_off(window, menu_shown, monkeypatch):
@@ -7625,3 +7737,41 @@ def test_old_configurations_take_the_orientation_buttons_off_the_video_toolbar(t
     hidden = Config(str(tmp_path))["bar_buttons"]
     assert hidden == {"video_viewer": ["save_frame", *VIDEO_ORIENTATION_BUTTONS], "pane": ["home"]}  # lo que el usuario quitó, intacto
     assert Config(str(tmp_path / "nueva"))["bar_buttons"] == {"video_viewer": list(VIDEO_ORIENTATION_BUTTONS)}
+
+
+def _tab_tip(bar, index):
+    rect = bar._tab_area(index)
+    QApplication.sendEvent(bar, QHelpEvent(QEvent.Type.ToolTip, rect.center(), bar.mapToGlobal(rect.center())))
+    return bar.tip
+
+
+def test_a_tab_tip_is_its_own_and_shows_how_the_tab_looks(window, tree):
+    left, right = tree
+    group = window.groups[0]
+    group.add_tab(str(right), activate=False)
+    QApplication.processEvents()
+    bar = group.tabBar()
+    current = _tab_tip(bar, 0)
+    assert current.isVisible() and current.text.text() == str(left) and current.picture.isHidden()  # la activa ya se ve
+    other = _tab_tip(bar, 1)
+    assert other is not current and other.isVisible() and not current.isVisible()  # uno nuevo: el anterior no se estira
+    assert other.text.text() == str(right) and not other.picture.isHidden()
+    assert not other.picture.pixmap().isNull() and other.picture.pixmap().width() <= 360
+    assert _tab_tip(bar, 1) is other  # en la misma pestaña no se vuelve a abrir
+    outside = QPoint(bar.width() - 2, bar.height() - 2)
+    QApplication.sendEvent(bar, QMouseEvent(QEvent.Type.MouseMove, QPointF(outside), QPointF(bar.mapToGlobal(outside)),
+                                            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    assert not other.isVisible()  # fuera de su pestaña se cierra
+    _tab_tip(bar, 1)
+    QApplication.sendEvent(bar, QEvent(QEvent.Type.Leave))
+    assert not bar.tip.isVisible()
+
+
+def test_the_tab_preview_can_be_turned_off(window, tree):
+    _left, right = tree
+    group = window.groups[0]
+    group.add_tab(str(right), activate=False)
+    bar = group.tabBar()
+    bar.settings = dict(bar.settings, tab_preview=False)
+    tip = _tab_tip(bar, 1)
+    assert tip.isVisible() and tip.picture.isHidden() and tip.text.text() == str(right)

@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionTab, QStylePainter, QTabBar, QToolTip
+from PySide6.QtGui import QColor, QCursor, QGuiApplication
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QStyle, QStyleOptionTab, QStylePainter, QTabBar, QToolTip, QVBoxLayout
 
 from ..core import tab_settings
 from . import theme
@@ -14,6 +14,54 @@ from .drag_drop import DropDecider, accept_drop, dropped_paths, show_operation
 ADD_BUTTON_WIDTH = 20
 QT_EXTRA_TAB_MARGIN = 12  # margen que Qt suma a cada pestaña, además del icono y del relleno de la hoja de estilos
 VERTICAL_SHAPES = {QTabBar.Shape.RoundedWest, QTabBar.Shape.RoundedEast, QTabBar.Shape.TriangularWest, QTabBar.Shape.TriangularEast}
+
+
+PREVIEW_SIZE = QSize(360, 240)  # lo más que ocupa la vista previa de una pestaña
+
+
+class TabTip(QFrame):
+    """El aviso de una pestaña: su ruta y, si se quiere, cómo se ve su panel. Propio y no el de Qt: aquel reaprovecha el aviso de la
+    pestaña anterior cambiándole el texto, la posición y el tamaño sobre la marcha, y durante unos instantes se ve el viejo, o el nuevo
+    recortado. Este se rellena y se mide entero antes de mostrarse, y se cierra en cuanto el ratón sale de su pestaña."""
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent, Qt.WindowType.ToolTip)
+        self.setObjectName("tabTip")
+        self.setFrameShape(QFrame.Shape.Box)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.text = QLabel()
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        self.picture = QLabel()
+        self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 6)
+        layout.setSpacing(4)
+        layout.addWidget(self.text)
+        layout.addWidget(self.picture)
+        self.index = -1
+        self.area = QRect()  # la pestaña, en coordenadas de la barra
+
+    def show_for(self, index: int, text: str, area: QRect, position: QPoint, picture=None) -> None:
+        self.index, self.area = index, area
+        palette = QToolTip.palette()
+        self.setPalette(palette)
+        self.text.setPalette(palette)
+        self.text.setText(text)
+        self.picture.setVisible(picture is not None)
+        if picture is not None:
+            self.picture.setPixmap(picture)
+        self.adjustSize()
+        screen = (QGuiApplication.screenAt(position) or QGuiApplication.primaryScreen()).availableGeometry()
+        x = min(max(position.x() + 2, screen.left()), screen.right() - self.width())
+        y = position.y() + 20
+        if y + self.height() > screen.bottom():
+            y = position.y() - self.height() - 4
+        self.move(x, max(y, screen.top()))
+        self.show()
+
+    def dismiss(self) -> None:
+        self.index = -1
+        self.hide()
 
 
 def folders_in(mime) -> list[str]:
@@ -36,6 +84,7 @@ class PaneTabBar(QTabBar):
         self.setAcceptDrops(True)
         self._rows_key = None
         self._rows = None
+        self.tip = TabTip(self)
 
     def changeEvent(self, event) -> None:
         if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
@@ -135,14 +184,51 @@ class PaneTabBar(QTabBar):
         return QSize(40, self.sizeHint().height())  # el ancho no debe impedir que se encoja la ventana
 
     def event(self, event) -> bool:
-        if event.type() == QEvent.Type.ToolTip and self.rows_active():
-            index = self.index_at(event.pos())
-            if index >= 0:
-                QToolTip.showText(event.globalPos(), self.tabToolTip(index), self)
+        if event.type() == QEvent.Type.ToolTip:
+            self._show_tab_tip(event)
             return True
         return super().event(event)
 
+    def _tab_area(self, index: int) -> QRect:
+        return self._row_layout()[0][index] if self.rows_active() else self.tabRect(index)
+
+    def _show_tab_tip(self, event) -> None:
+        index = self.index_at(event.pos())
+        text = self.tabToolTip(index) if index >= 0 else ""
+        if not text:
+            self.tip.dismiss()
+            return
+        if self.tip.isVisible() and self.tip.index == index:
+            return
+        QToolTip.hideText()
+        # Uno nuevo cada vez: el escritorio anima el cierre del anterior con su tamaño; si se reaprovechara, lo estiraría al del nuevo.
+        self.tip.dismiss()
+        self.tip.deleteLater()
+        self.tip = TabTip(self)
+        self.tip.show_for(index, text, self._tab_area(index), event.globalPos(), self.preview(index))
+
+    def preview(self, index: int):
+        """Cómo se ve el panel de esa pestaña, reducido. La activa ya está a la vista: no la lleva."""
+        if not self.settings.get("tab_preview", True) or index == self.currentIndex():
+            return None
+        view = self.group.widget(index)
+        if view is None or view.width() < 50 or view.height() < 50:
+            return None
+        picture = view.grab()
+        if picture.isNull():
+            return None
+        return picture.scaled(PREVIEW_SIZE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+    def _check_tip(self, position: QPoint) -> None:
+        if self.tip.isVisible() and not self.tip.area.contains(position):
+            self.tip.dismiss()
+
+    def hideEvent(self, event) -> None:
+        self.tip.dismiss()
+        super().hideEvent(event)
+
     def mousePressEvent(self, event) -> None:
+        self.tip.dismiss()
         if not self.rows_active():
             super().mousePressEvent(event)
             return
@@ -154,6 +240,7 @@ class PaneTabBar(QTabBar):
             self._row_skip = -1
 
     def mouseMoveEvent(self, event) -> None:
+        self._check_tip(event.position().toPoint())
         if not self.rows_active():
             super().mouseMoveEvent(event)
             return
@@ -186,6 +273,7 @@ class PaneTabBar(QTabBar):
             self.tabBarDoubleClicked.emit(self.index_at(event.position().toPoint()))
 
     def leaveEvent(self, event) -> None:
+        self.tip.dismiss()
         self._row_hover = -1
         super().leaveEvent(event)
         self.update()
@@ -236,6 +324,7 @@ class PaneTabBar(QTabBar):
 
     # ---------------------------------------------------------------- arrastrar archivos sobre las pestañas
     def dragEnterEvent(self, event) -> None:
+        self.tip.dismiss()
         if self._decider.enter(event):  # aunque ahora no se pueda soltar, pasar por una pestaña la trae al frente
             event.acceptProposedAction()
         else:

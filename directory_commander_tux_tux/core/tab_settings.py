@@ -40,6 +40,7 @@ DEFAULTS: dict = {
     "show_drive": True,
     "show_icons": True,
     "show_index": False,
+    "tab_preview": True,  # el aviso de una pestaña muestra cómo se ve su panel
     "drag_to_front": True,
     "drag_delay_ms": 1000,
     "tab_as_folder": False,

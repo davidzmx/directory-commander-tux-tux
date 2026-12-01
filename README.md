@@ -44,13 +44,14 @@ Gestor de archivos **multipanel, con terminales integradas y git**, para **Linux
 
 ![La ventana de commit, con los archivos que se incluyen y la orden que se va a ejecutar](docs/capturas/es/commit.png)
 
-### Paneles remotos por SFTP y terminales por SSH
+### Paneles remotos por SFTP, FTP y FTPS, y terminales por SSH
 
 - Cualquier panel puede mostrar una carpeta de un servidor: con el botón de su barra, el clic derecho o Archivo → Panel remoto (SFTP)…, se elige un perfil guardado o se escribe una conexión nueva. Su pestaña lleva el icono de un servidor, su IP entre paréntesis y un foquito verde que parpadea mientras la conexión sigue viva y desaparece si se pierde; el árbol de carpetas de ese panel lo lleva junto al servidor, y una terminal conectada por SSH, en su barra. Su barra tiene un botón para desconectarlo, que lo devuelve a donde estaba. Mientras está conectado, el de conectar se desactiva
 - Se navega como en una carpeta del equipo, y se copia y mueve entre un panel remoto y uno local en los dos sentidos, también arrastrando. Se crean carpetas y archivos, se renombra y se borra; en un servidor no hay papelera, así que borrar siempre es definitivo y siempre se confirma
 - La terminal de un panel remoto se abre en el servidor, por la misma conexión, sigue a su panel como las demás y lleva la IP en su barra. Su árbol de carpetas también muestra las del servidor
 - Cualquier terminal, también la general o la de un panel del equipo, puede abrirse en un servidor por SSH con el botón de conectar de su barra, que ofrece los perfiles y una conexión nueva. Conectada, su lista de intérpretes muestra el perfil y no se puede cambiar; para volver al intérprete del equipo está el botón de desconectar
 - Los perfiles SSH/SFTP guardan servidor, puerto, usuario, contraseña o frase de la clave, clave privada o agente SSH, y carpeta inicial; se administran en Preferencias → SSH/SFTP, a la que lleva también Ajustes → Perfiles SSH/SFTP…. Al crear o editar uno, «Probar conexión» comprueba los datos sin guardar nada. La contraseña se puede dar al crear el perfil, y no se vuelve a pedir. Va al llavero del sistema (KWallet o GNOME Keyring en Linux, el Administrador de credenciales en Windows), nunca a la configuración
+- También por FTP: cada perfil elige su protocolo, SFTP (por SSH), FTPS (FTP cifrado con TLS, empezando como FTP en el puerto 21) o FTP sin cifrar, que avisa de que la contraseña y los archivos viajan a la vista. Con FTPS se comprueba el certificado del servidor; para uno propio con un certificado hecho por uno mismo, se puede desactivar en su perfil. Por FTP no hay terminal, ni claves privadas: solo contraseña. Se usan los listados MLSD del servidor y, si no los tiene, los de LIST al estilo de Unix o de Windows; si el servidor lo permite, una copia conserva la fecha del archivo
 - Las sesiones guardan las pestañas remotas y, al cargarlas, vuelven a conectar con sus perfiles
 - Si el servidor deja de responder, la ventana no se queda esperando: tras 20 segundos se avisa de que se ha perdido la conexión, y se vuelve a conectar al abrir otra carpeta
 - Al salir con conexiones SSH/SFTP abiertas se avisa de que se cerrarán y se pide confirmarlo, aunque en las preferencias no se pida confirmar al salir
@@ -95,6 +96,7 @@ Primera versión estable. Desarrollado para uso personal. Lo que cambia en cada 
 - Marcas de git en la lista: M modificado, A añadido, U sin seguimiento, R renombrado, C en conflicto; una carpeta con cambios dentro lleva un punto, y lo que git ignora se ve más tenue. Al pasar el ratón por una marca se dice qué significa. Se activan en Preferencias → Integración con Git
 - Vistas de detalles, lista, iconos, mosaicos, miniaturas y tira de fotogramas
   - En detalles, todas las columnas se ensanchan arrastrando su borde, también el nombre, y los anchos se recuerdan. Mientras no se cambie a mano, el nombre ocupa el espacio libre; el clic derecho en la cabecera lo vuelve a ajustar al panel o ajusta cada columna a su contenido
+  - Columnas de metadatos, en el submenú Metadatos del clic derecho en la cabecera o con `Set COLUMNS=…`: dimensiones, duración, fecha de captura, cámara, artista, álbum, título y tasa de bits. Se leen en segundo plano solo de las fotos, vídeos y canciones del equipo, y solo mientras se ven; se puede ordenar por cualquiera de ellas. Como las demás columnas, son parte del formato de la carpeta
   - En lista, cada columna mide lo que su nombre más largo, hasta un máximo (50 caracteres de serie, configurable en Preferencias → General, o sin límite). Un nombre más largo se recorta por el medio con «…» y se ve entero al pasar el ratón
   - El tamaño de las miniaturas se elige en Preferencias → General, de 64 a 256 píxeles
   - Los vídeos muestran cuatro fotogramas repartidos a lo largo del vídeo y su duración, o uno solo, o su icono (Preferencias → General). Los saca FFmpeg, en segundo plano, alrededor de un segundo por vídeo, y se recuerdan mientras el programa está abierto
@@ -109,6 +111,7 @@ Primera versión estable. Desarrollado para uso personal. Lo que cambia en cada 
 - Barras que se pueden mover: se arrastran por su asa a otra fila, a otro borde o junto a otra barra, y la posición se recuerda. También se pueden bloquear
 - Tarjeta al dejar el ratón sobre un archivo: miniatura, dimensiones, duración, códecs, etiquetas y portada
 - Doble clic en la barra de pestañas para abrir una nueva
+- Al dejar el ratón sobre una pestaña se ve su ruta y una miniatura de cómo está su panel (se desactiva en Preferencias → Pestañas → Opciones)
 - Se selecciona pulsando el nombre; pulsar fuera quita la selección. Para volver a la fila completa: `Set FULLROWSELECT=Toggle` o el menú Ver
 - Abrir con un clic, opcional (Preferencias → General): un clic abre el archivo o la carpeta, y al pasar el ratón su icono se convierte en un + que lo añade a la selección (− lo quita); en las miniaturas, el + va en su esquina. Ctrl, Mayús y el rectángulo de selección siguen funcionando igual. Con el visor o los metadatos abiertos, muestran el archivo bajo el ratón, salvo vídeos y audio, que empezarían a sonar; al salir vuelven a lo seleccionado
 - Salir pide confirmación; se puede desactivar en Preferencias → General
@@ -122,11 +125,11 @@ Primera versión estable. Desarrollado para uso personal. Lo que cambia en cada 
 - Arrastrar archivos y carpetas entre carpetas, paneles y el árbol: en la misma unidad mueve y a otra copia (Mayús obliga a mover y Ctrl a copiar). Arrastrar con el botón derecho pregunta qué hacer: copiar, mover, crear un acceso directo o las opciones de otros programas, como en cualquier explorador. Soltar una carpeta en la barra de pestañas la abre en una pestaña nueva
 - Ventana de progreso al copiar o mover: elemento actual, total, tiempos, gráfica de velocidad, omitir, pausar y modo desatendido
 - Renombrado en lote con vista previa: texto, comodines, regex, numeración `[#]`, mayúsculas y presets
-- ZIP, TAR y variantes: se abren con el programa del sistema o, según las preferencias, se navegan como carpetas (solo lectura). Extracción y creación de ZIP
+- ZIP, TAR y variantes: se abren con el programa del sistema o, según las preferencias, se navegan como carpetas (solo lectura). Extracción, y creación de ZIP y, en Linux, también de TAR.GZ
 - Buscar archivos por nombre, texto, tipo, fecha, hora y tamaño, en varias carpetas, subcarpetas y comprimidos, con exclusiones. Tiene reglas avanzadas Y/O, plantillas e historial. Se muestra en una ventana aparte, en una o dos columnas, o abajo en la ventana principal, y los resultados se abren en una pestaña nueva, como una carpeta más
 - Sincronizar dos carpetas y localizar duplicados
 - Información al pasar el ratón por archivos y carpetas
-- En Windows, los menús contextuales incluyen las opciones del sistema y de otros programas instalados. Los menús se pueden ordenar y recortar en las preferencias
+- Los menús contextuales incluyen las opciones de otros programas instalados: en Windows, las del sistema; en Linux, las de los menús de servicio de KDE. Los menús se pueden ordenar y recortar en las preferencias
 - «Abrir con» en el menú de un archivo: en Windows, el del sistema; en Linux, los programas instalados para ese tipo de archivo
 - Tamaño de carpetas, hashes (MD5, SHA-1, SHA-256, SHA-512, BLAKE2b) y visor de imágenes y texto (las imágenes pueden abrirse en el visor interno o en la aplicación del sistema)
 - Recorte en el visor de imágenes: se selecciona una parte con el ratón y se guarda como una imagen nueva

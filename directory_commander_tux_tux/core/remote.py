@@ -1,7 +1,9 @@
-"""Paneles remotos por SFTP: las rutas, los perfiles, las contraseñas, las claves de los servidores y las conexiones. Sin Qt.
+"""Paneles remotos por SFTP, FTP y FTPS: las rutas, los perfiles, las contraseñas, las claves de los servidores y las conexiones. Sin Qt.
 
-Una ruta remota es `sftp://usuario@servidor:puerto/carpeta`. Con ella se sabe siempre a qué conexión pertenece, y ninguna función
-de rutas locales la confunde con una carpeta del equipo: por eso no debe pasar nunca por `os.path.normpath`, que en Windows cambiaría sus barras.
+Una ruta remota es `sftp://usuario@servidor:puerto/carpeta` (o `ftp://`, `ftps://`). Con ella se sabe siempre a qué conexión pertenece, y ninguna
+función de rutas locales la confunde con una carpeta del equipo: por eso no debe pasar nunca por `os.path.normpath`, que en Windows cambiaría sus barras.
+El nombre de una conexión SFTP es `usuario@servidor:puerto`, como siempre; el de una FTP lleva delante su esquema, para no confundirla con la SFTP
+del mismo servidor.
 """
 from __future__ import annotations
 
@@ -11,14 +13,18 @@ import posixpath
 import shlex
 import stat
 import threading
+import time
 from dataclasses import dataclass
 
 from .i18n import tr
+from .archive import REMOTE_PREFIXES
 from .listing import Entry
 from .shells import POSIX, Shell
 
 SCHEME = "sftp://"
 DEFAULT_PORT = 22
+PROTOCOLS = ("sftp", "ftp", "ftps")
+DEFAULT_PORTS = {"sftp": DEFAULT_PORT, "ftp": 21, "ftps": 21}  # FTPS explícito: empieza como FTP y pide cifrar
 KEYRING_SERVICE = "directory-commander-tux-tux-sftp"
 CONNECT_TIMEOUT = 15
 OPERATION_TIMEOUT = 20  # sin respuesta en este tiempo, la conexión se da por perdida: sin límite, un servidor colgado no soltaría nunca
@@ -30,19 +36,38 @@ PREVIEW_DEFAULT_MB = 20
 
 # ------------------------------------------------------------------ rutas
 def is_remote(path) -> bool:
-    return isinstance(path, str) and path.startswith(SCHEME)
+    return isinstance(path, str) and path.startswith(REMOTE_PREFIXES)
 
 
-def server_key(user: str, host: str, port: int = DEFAULT_PORT) -> str:
+def server_key(user: str, host: str, port: int = DEFAULT_PORT, protocol: str = "sftp") -> str:
     """El nombre de una conexión: también es el principio de sus rutas."""
     shown = f"[{host}]" if ":" in host else host
-    return f"{user}@{shown}:{port}"
+    return f"{'' if protocol == 'sftp' else protocol + '://'}{user}@{shown}:{port}"
+
+
+def protocol_of(path_or_server: str) -> str:
+    """sftp, ftp o ftps, de una ruta o de un nombre de conexión."""
+    scheme, sep, _rest = path_or_server.partition("://")
+    return scheme if sep and scheme in PROTOCOLS else "sftp"
+
+
+def has_shell(path: str) -> bool:
+    """Si en ese servidor se puede abrir una terminal: por FTP no."""
+    return is_remote(path) and protocol_of(path) == "sftp"
+
+
+def short_server(server: str) -> str:
+    """Para mostrarlo: sin el puerto de siempre."""
+    return server.removesuffix(f":{DEFAULT_PORTS[protocol_of(server)]}")
 
 
 def _split(path: str) -> tuple[str, str]:
-    rest = path[len(SCHEME):]
+    protocol = protocol_of(path)
+    rest = path.partition("://")[2]
     slash = rest.find("/")
     server, inner = (rest, "/") if slash < 0 else (rest[:slash], rest[slash:])
+    if protocol != "sftp":
+        server = f"{protocol}://{server}"
     inner = posixpath.normpath(inner)
     if inner.startswith("//"):
         inner = "/" + inner.lstrip("/")  # POSIX deja dos barras al principio: aquí no significan nada
@@ -61,14 +86,14 @@ def inner_of(path: str) -> str:
 
 def server_parts(server: str) -> tuple[str, str, int]:
     """(usuario, servidor, puerto) de un nombre de conexión."""
-    user, rest = server.split("@", 1)
+    user, rest = server.partition("://")[2].split("@", 1) if "://" in server else server.split("@", 1)
     host, port = rest.rsplit(":", 1)
     return user, host.strip("[]"), int(port)
 
 
 def make_path(server: str, inner: str = "/") -> str:
     inner = posixpath.normpath("/" + inner.lstrip("/")) if inner else "/"
-    return f"{SCHEME}{server}{'/' + inner.lstrip('/')}"
+    return f"{'' if '://' in server else SCHEME}{server}{'/' + inner.lstrip('/')}"
 
 
 def normalize(path: str) -> str:
@@ -98,13 +123,13 @@ def name_of(path: str) -> str:
 def label(path: str) -> str:
     """Para el título de la ventana: el servidor sin el puerto de siempre, y la carpeta."""
     server, inner = _split(path)
-    return f"{server.removesuffix(f':{DEFAULT_PORT}')}:{inner}"
+    return f"{short_server(server)}:{inner}"
 
 
 def crumbs(path: str) -> list[tuple[str, str]]:
     """Los tramos de la barra de ruta: el servidor y después cada carpeta."""
     server, inner = _split(path)
-    result = [(server.removesuffix(f":{DEFAULT_PORT}"), make_path(server, "/"))]
+    result = [(short_server(server).partition("://")[2] or short_server(server), make_path(server, "/"))]
     current = "/"
     for part in inner.strip("/").split("/") if inner != "/" else ():
         current = posixpath.join(current, part)
@@ -131,14 +156,16 @@ class Profile:
     key_file: str = ""
     folder: str = ""  # vacío: la carpeta personal en el servidor
     save_password: bool = True
+    protocol: str = "sftp"
+    verify_cert: bool = True  # FTPS: comprobar que el certificado es de confianza
 
     @property
     def server(self) -> str:
-        return server_key(self.user, self.host, self.port)
+        return server_key(self.user, self.host, self.port, self.protocol)
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "host": self.host, "port": self.port, "user": self.user, "auth": self.auth,
-                "key_file": self.key_file, "folder": self.folder, "save_password": self.save_password}
+        return {"name": self.name, "protocol": self.protocol, "host": self.host, "port": self.port, "user": self.user, "auth": self.auth,
+                "key_file": self.key_file, "folder": self.folder, "save_password": self.save_password, "verify_cert": self.verify_cert}
 
 
 def profile_from(raw) -> Profile | None:
@@ -146,15 +173,16 @@ def profile_from(raw) -> Profile | None:
     if not isinstance(raw, dict):
         return None
     name, host, user = (str(raw.get(key) or "").strip() for key in ("name", "host", "user"))
-    port = raw.get("port", DEFAULT_PORT)
+    protocol = raw.get("protocol") if raw.get("protocol") in PROTOCOLS else "sftp"
+    port = raw.get("port", DEFAULT_PORTS[protocol])
     if not name or not host or not user or not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         return None
     if any(ch.isspace() or ch in "/@" for ch in host) or any(ch.isspace() or ch in "/@:" for ch in user):
         return None
-    auth = raw.get("auth") if raw.get("auth") in AUTH_KINDS else "password"
+    auth = raw.get("auth") if raw.get("auth") in AUTH_KINDS and protocol == "sftp" else "password"  # FTP solo sabe de contraseñas
     folder = str(raw.get("folder") or "").strip()
-    return Profile(name, host, port, user, auth, str(raw.get("key_file") or "").strip(),
-                   posixpath.normpath(folder) if folder else "", raw.get("save_password") is not False)
+    return Profile(name, host, port, user, auth, str(raw.get("key_file") or "").strip() if protocol == "sftp" else "",
+                   posixpath.normpath(folder) if folder else "", raw.get("save_password") is not False, protocol, raw.get("verify_cert") is not False)
 
 
 def clean_profiles(raw) -> list[dict]:
@@ -424,6 +452,52 @@ class Connection:
             threading.Thread(target=client.close, daemon=True).start()
 
 
+class FtpConnection(Connection):
+    """Lo mismo por FTP o FTPS. Su «canal» es una conexión de control con el servidor; una copia abre la suya propia."""
+
+    def _client(self):
+        from . import ftp
+        profile = self.profile
+        try:
+            return ftp.FtpClient(profile.host, profile.port, profile.user, self.password, profile.protocol == "ftps", profile.verify_cert,
+                                 OPERATION_TIMEOUT)
+        except ftp.LoginFailed as exc:
+            raise AuthenticationNeeded(exc.wrong) from exc
+
+    def open(self) -> None:
+        client = self._client()
+        try:
+            home = client.normalize(".")
+        except (OSError, EOFError) as exc:
+            client.close()
+            raise OSError(tr("No se pudo conectar con {host}: {exc}", host=self.profile.host, exc=exc)) from exc
+        self.sftp, self.home = client, home
+
+    @property
+    def alive(self) -> bool:
+        return self.sftp is not None and self.sftp.connected
+
+    def ensure(self) -> None:
+        """Además de reconectar si se cortó: los servidores FTP cierran las conexiones calladas sin avisar, así que una que lleva rato
+        sin usarse se prueba antes."""
+        from . import ftp
+        if self.alive and time.monotonic() - self.sftp.last_used > ftp.IDLE_CHECK_SECONDS and not self.sftp.noop():
+            self.close()
+        super().ensure()
+
+    def new_sftp(self):
+        return self._client()
+
+    def close(self) -> None:
+        client, self.sftp = self.sftp, None
+        if client is not None:
+            threading.Thread(target=client.close, daemon=True).start()
+
+
+def _connection(profile: Profile, password: str | None, known_hosts: str | None) -> Connection:
+    return (Connection if profile.protocol == "sftp" else FtpConnection)(profile, password, known_hosts)
+
+
 def _with_timeout(sftp):
     sftp.get_channel().settimeout(OPERATION_TIMEOUT)
     return sftp
@@ -435,7 +509,7 @@ _connections_lock = threading.Lock()
 
 def connect(profile: Profile, password: str | None = None, known_hosts: str | None = None) -> Connection:
     """Abre una conexión y la deja disponible para sus rutas. Da UnknownHostKey, AuthenticationNeeded u OSError."""
-    connection = Connection(profile, password, known_hosts)
+    connection = _connection(profile, password, known_hosts)
     connection.open()
     with _connections_lock:
         previous = _connections.pop(profile.server, None)
@@ -474,7 +548,7 @@ def active_servers() -> list[str]:
 def probe(profile: Profile, password: str | None = None, known_hosts: str | None = None) -> str:
     """Prueba los datos de un perfil: conecta y se desconecta, sin dejar la conexión abierta. Devuelve la carpeta personal en el servidor.
     Da los mismos errores que `connect`."""
-    connection = Connection(profile, password, known_hosts)
+    connection = _connection(profile, password, known_hosts)
     connection.open()
     connection.close()
     return connection.home
@@ -601,6 +675,8 @@ class RemoteShellSession:
     Se abre en segundo plano: con el servidor lento o colgado, la ventana no espera. Lo escrito mientras tanto se envía al abrirse."""
 
     def __init__(self, argv, cwd: str, cols: int, rows: int, on_data, on_exit, env=None) -> None:
+        if not has_shell(cwd):
+            raise OSError(tr("Un servidor FTP no tiene terminal"))
         self.connection = connection_for(cwd)  # sin conexión, se avisa ya: la terminal lo muestra
         self.channel = None
         self._on_data, self._on_exit = on_data, on_exit
