@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import bar_buttons, favorites as favorites_tree, folder_formats, frequent, pane_colors, remote, share_server
+from . import bar_buttons, favorites as favorites_tree, folder_colors, folder_formats, frequent, pane_colors, remote, share_server
 from .config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, VIDEO_THUMBNAILS
 from .i18n import N_, tr
 
@@ -30,7 +30,7 @@ SETTINGS_TYPES: dict[str, type] = {
     "friendly_dates": str, "show_favorites_bar": bool, "general_status_bar": bool, "pane_free_space": str, "verify_copies": bool, "list_column_chars": int, "thumbnail_size": int, "video_thumbnails": str, "folder_previews": bool, "show_generation_marks": bool, "generation_mark_kinds": str, "remember_folder_views": bool, "folder_type_formats_on": bool, "folder_type_formats": dict, "default_sort": str, "default_sort_reverse": bool, "git_marks": bool, "detail_columns": dict, "lock_bars": bool, "full_row_select": bool, "hover_info": bool, "hover_preview_size": str, "hover_animate": bool, "hover_animation_mb": int, "hover_animations_kept": int,
     "viewer_autoplay": bool, "viewer_repeat": bool, "video_window_repeat": bool, "bar_buttons": dict, "bar_order": dict, "viewer_muted": bool, "viewer_volume": int, "viewer_above_metadata": bool, "viewer_button_text": bool, "viewer_window_mode": str, "viewer_default_width": int, "viewer_default_height": int, "viewer_geometry": str, "viewer_ai_prompt_open": bool, "metadata_raw_view": bool, "metadata_raw_wrap": bool, "folder_tabs": dict, "open_images": str, "open_archives": str, "open_videos": str, "open_markdown": str, "open_json": str, "tree_level_colors": bool, "shell_menu_items": bool, "context_menus": dict,
     "show_hidden": bool, "favorites": list, "favorites_autosort": bool, "recent_list": dict, "history_size": int, "smart_favorites": dict, "rename_presets": dict, "rename_selects_stem": bool, "resort_on_change": bool, "toolbar": list, "styles": list, "style": str,
-    "layouts": dict, "tabgroups": dict, "general_terminal_full_width": bool, "pane_color_scheme": str, "pane_color_customs": list, "pane_path_pale_light": bool, "pane_path_pale_dark": bool, "pane_frames_on": bool, "pane_frames": str, "pane_frames_after": int, "pane_frame_width": int, "pane_frame_active_width": int, "pane_frame_dim_on": bool, "pane_frame_dim": int, "pane_frame_colors": list, "unfold_archives": bool, "path_folder_menus": bool, "find_templates": dict, "saved_sessions": list, "restore_session": bool, "find_panel_place": str, "find_window_columns": int, "git_enabled": bool, "git_show_branch": bool, "git_show_user": bool, "git_pane_branch": bool, "git_run_commands": bool,
+    "layouts": dict, "tabgroups": dict, "general_terminal_full_width": bool, "pane_color_scheme": str, "pane_color_customs": list, "pane_path_pale_light": bool, "pane_path_pale_dark": bool, "pane_frames_on": bool, "pane_frames": str, "pane_frames_after": int, "pane_frame_width": int, "pane_frame_active_width": int, "pane_frame_dim_on": bool, "pane_frame_dim": int, "pane_frame_colors": list, "folder_colors": list, "unfold_archives": bool, "path_folder_menus": bool, "find_templates": dict, "saved_sessions": list, "restore_session": bool, "find_panel_place": str, "find_window_columns": int, "git_enabled": bool, "git_show_branch": bool, "git_show_user": bool, "git_pane_branch": bool, "git_run_commands": bool,
     # Los perfiles SSH/SFTP y los de compartir sí viajan: sin sus contraseñas, que están en el llavero del sistema.
     "ssh_profiles": list, "sftp_open_files": bool, "sftp_upload": str, "sftp_preview": bool, "sftp_preview_mb": int, "share_profiles": list, "share_view": str,
 }
@@ -47,12 +47,12 @@ class Group:
 
 
 GROUPS: tuple[Group, ...] = (
-    Group("appearance", N_("Aspecto"), N_("Tema, idioma, estilos, colores de los paneles, de sus marcos y de los niveles del árbol, "
+    Group("appearance", N_("Aspecto"), N_("Tema, idioma, estilos, colores de los paneles, de sus marcos, de cada carpeta y de los niveles del árbol, "
                                           "si la terminal general ocupa todo el ancho de la ventana, el ancho de las columnas y el tamaño de las miniaturas"),
           ("theme", "language", "style", "styles", "dest_tint", "tree_level_colors", "pane_color_scheme", "pane_color_customs", "pane_path_pale_light",
            "pane_path_pale_dark", "pane_frames_on", "pane_frames", "pane_frames_after", "pane_frame_width", "pane_frame_active_width", "pane_frame_dim_on",
            "pane_frame_dim", "pane_frame_colors", "general_terminal_full_width", "list_column_chars", "thumbnail_size", "video_thumbnails", "folder_previews",
-           "show_generation_marks", "generation_mark_kinds", "detail_columns")),
+           "show_generation_marks", "generation_mark_kinds", "detail_columns", "folder_colors")),
     Group("bars", N_("Barras"), N_("La barra de herramientas, los botones y el orden de cada barra, la barra de favoritos, la de estado y bloquear las barras"),
           ("toolbar", "bar_buttons", "bar_order", "show_favorites_bar", "general_status_bar", "pane_free_space", "lock_bars")),
     Group("menus", N_("Menús contextuales"), N_("Cómo los has personalizado y si incluyen las entradas del sistema"), ("context_menus", "shell_menu_items")),
@@ -260,6 +260,8 @@ def _sanitize(key: str, value):
         return pane_colors.clean_customs(value)
     if key == "ssh_profiles":
         return remote.clean_profiles(value)
+    if key == "folder_colors":
+        return folder_colors.clean(value)
     if key == "share_profiles":
         return [profile.to_dict() for profile in share_server.profiles_from(value)]
     if key == "share_view":

@@ -123,6 +123,7 @@ First stable version. Developed for personal use. What changes in each version i
 - Double-click the tab bar to open a new tab
 - «Duplicate tab» (right-click the tab) opens the copy right next to the original; this can be turned off in Preferences → Tabs, and then it goes at the end
 - Each tab's `x` turns red when the mouse is over it
+- Folder colors: right-click the pane → Color of this folder (or `Set FOLDERCOLOR=#46a758`). The tab gets a line of that color and the pane a band below its bar; the frame still tells which is the source and which the destination. By default it also applies to its subfolders, and the nearest folder wins. They are reviewed, changed and removed in Preferences → Tabs → Folder colors, and travel with the settings (Appearance group)
 - Hovering over a tab shows its path and a thumbnail of how its pane looks (turned off in Preferences → Tabs → Options)
 - Select by clicking the name; clicking elsewhere clears the selection. To go back to full-row selection: `Set FULLROWSELECT=Toggle` or the View menu
 - On Windows, the path starts at «This PC», which shows drives grouped by type (SSD, HDD, other, removable, optical and network), with capacity, free space, usage bar and file system
@@ -249,6 +250,7 @@ Set SORTBY=name|size|type|modified|attr|sortlist  SORTREVERSE=On|Off  FRIENDLYDA
 Set FLATVIEW=Toggle  HIDDEN=Toggle  TREE=Toggle  PANETREE=Toggle  TERMINALPANE=On|Off  PANEFRAMES=Toggle  VIEWPANE=Toggle  METAPANE=Toggle  TERMINAL=Toggle  GENERALTERMINAL=Toggle  CMDLINE=Toggle  FILTER=Show
 Set SFTP=Menu|Off|"profile name"
 Set SHARE=Folder|Selected|Off|List|Toggle|"profile name"
+Set FOLDERCOLOR=#rrggbb|Off|Menu
 Set NAVLOCK=Toggle  CHECKBOXMODE=Toggle  EXPANDABLEFOLDERS=Toggle  GRIDLINESH=Toggle  STATUSBAR=Toggle  STATE=Source|Dest
 Set DELRECYCLEBIN=Toggle  DELRECYCLECONFIRM=Toggle  UTILITY=Find|Sync|Dupe|Jobs|Log|Off[,Toggle]
 Set LOCKBARS=Toggle  HOVERINFO=Toggle

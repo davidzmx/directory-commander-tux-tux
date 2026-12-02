@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QGuiApplication
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QStyle, QStyleOptionTab, QStylePainter, QTabBar, QToolTip, QVBoxLayout
 
 from ..core import tab_settings
@@ -12,6 +12,7 @@ from . import theme
 from .drag_drop import DropDecider, accept_drop, dropped_paths, show_operation
 
 ADD_BUTTON_WIDTH = 20
+BAND_WIDTH = 3  # la raya del color de la carpeta en su pestaña
 QT_EXTRA_TAB_MARGIN = 12  # margen que Qt suma a cada pestaña, además del icono y del relleno de la hoja de estilos
 VERTICAL_SHAPES = {QTabBar.Shape.RoundedWest, QTabBar.Shape.RoundedEast, QTabBar.Shape.TriangularWest, QTabBar.Shape.TriangularEast}
 
@@ -85,6 +86,7 @@ class PaneTabBar(QTabBar):
         self._rows_key = None
         self._rows = None
         self.tip = TabTip(self)
+        self.band_color = lambda index: None  # el color de la carpeta de esa pestaña, si tiene: lo pone el grupo de pestañas
 
     def changeEvent(self, event) -> None:
         if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
@@ -280,6 +282,27 @@ class PaneTabBar(QTabBar):
 
     # ---------------------------------------------------------------- dibujo
     def paintEvent(self, event) -> None:
+        self._paint_tabs(event)
+        self._paint_bands()
+
+    def _paint_bands(self) -> None:
+        """La raya del color de la carpeta, abajo en cada pestaña que lo tenga (a la derecha si la barra es vertical)."""
+        bands = [(index, self.band_color(index)) for index in range(self.count())]
+        bands = [(index, color) for index, color in bands if color]
+        if not bands:
+            return
+        rects = self._row_layout()[0] if self.rows_active() else None
+        painter = QPainter(self)
+        for index, color in bands:
+            rect = rects[index] if rects else self.tabRect(index)
+            if self.is_vertical():
+                band = QRect(rect.right() - BAND_WIDTH + 1, rect.top() + 2, BAND_WIDTH, rect.height() - 4)
+            else:
+                band = QRect(rect.left() + 2, rect.bottom() - BAND_WIDTH + 1, rect.width() - 4, BAND_WIDTH)
+            painter.fillRect(band, QColor(color))
+        painter.end()
+
+    def _paint_tabs(self, event) -> None:
         rows = self.rows_active()
         if not rows and not self.is_vertical():
             super().paintEvent(event)

@@ -124,6 +124,7 @@ Primera versión estable. Desarrollado para uso personal. Lo que cambia en cada 
 - Doble clic en la barra de pestañas para abrir una nueva
 - «Duplicar pestaña» (clic derecho en la pestaña) abre la copia justo a la derecha de la original; se puede desactivar en Preferencias → Pestañas, y entonces va al final
 - La `x` de cada pestaña se pone roja al pasar el ratón
+- Colores por carpeta: clic derecho en el panel → Color de esta carpeta (o `Set FOLDERCOLOR=#46a758`). La pestaña lleva una raya de ese color y el panel una franja bajo su barra; el marco sigue diciendo cuál es el origen y cuál el destino. De serie vale también para sus subcarpetas, y manda la carpeta más cercana. Se revisan, cambian y quitan en Preferencias → Pestañas → Colores por carpeta, y viajan con la configuración (grupo Aspecto)
 - Al dejar el ratón sobre una pestaña se ve su ruta y una miniatura de cómo está su panel (se desactiva en Preferencias → Pestañas → Opciones)
 - Se selecciona pulsando el nombre; pulsar fuera quita la selección. Para volver a la fila completa: `Set FULLROWSELECT=Toggle` o el menú Ver
 - Abrir con un clic, opcional (Preferencias → General): un clic abre el archivo o la carpeta, y al pasar el ratón su icono se convierte en un + que lo añade a la selección (− lo quita); en las miniaturas, el + va en su esquina. Ctrl, Mayús y el rectángulo de selección siguen funcionando igual. Con el visor o los metadatos abiertos, muestran el archivo bajo el ratón, salvo vídeos y audio, que empezarían a sonar; al salir vuelven a lo seleccionado
@@ -248,6 +249,7 @@ Set SORTBY=name|size|type|modified|attr|sortlist  SORTREVERSE=On|Off  FRIENDLYDA
 Set FLATVIEW=Toggle  HIDDEN=Toggle  TREE=Toggle  PANETREE=Toggle  TERMINALPANE=On|Off  PANEFRAMES=Toggle  VIEWPANE=Toggle  METAPANE=Toggle  TERMINAL=Toggle  GENERALTERMINAL=Toggle  CMDLINE=Toggle  FILTER=Show
 Set SFTP=Menu|Off|"nombre del perfil"
 Set SHARE=Folder|Selected|Off|List|Toggle|"nombre del perfil"
+Set FOLDERCOLOR=#rrggbb|Off|Menu
 Set NAVLOCK=Toggle  CHECKBOXMODE=Toggle  EXPANDABLEFOLDERS=Toggle  GRIDLINESH=Toggle  STATUSBAR=Toggle  STATE=Source|Dest
 Set DELRECYCLEBIN=Toggle  DELRECYCLECONFIRM=Toggle  UTILITY=Find|Sync|Dupe|Jobs|Log|Off[,Toggle]
 Set LOCKBARS=Toggle  HOVERINFO=Toggle

@@ -1499,7 +1499,6 @@
     "Tasa de bits": "Bit rate",
     "Tasa de bits (kbps)": "Bit rate (kbps)",
     "Tasa de muestreo": "Sample rate",
-    "Tema, idioma, estilos, colores de los paneles, de sus marcos y de los niveles del árbol, si la terminal general ocupa todo el ancho de la ventana, el ancho de las columnas y el tamaño de las miniaturas": "Theme, language, styles, colors of the panes, their frames and the tree levels, whether the general terminal spans the whole window, the column widths and the thumbnail size",
     "Tema:": "Theme:",
     "Terminal": "Terminal",
     "Terminal de este panel": "This pane's terminal",
@@ -2111,6 +2110,20 @@
     "No se está compartiendo ninguna carpeta. Para compartir una: clic derecho en el panel → «Compartir esta carpeta en la red…».": "No folder is being shared. To share one: right-click the pane → “Share this folder on the network…”.",
     "En un panel lateral": "In a side panel",
     "Mostrar las carpetas compartidas:": "Show the shared folders:",
-    "Abrir las pestañas duplicadas al lado de la original": "Open duplicated tabs next to the original"
+    "Abrir las pestañas duplicadas al lado de la original": "Open duplicated tabs next to the original",
+    "Tema, idioma, estilos, colores de los paneles, de sus marcos, de cada carpeta y de los niveles del árbol, si la terminal general ocupa todo el ancho de la ventana, el ancho de las columnas y el tamaño de las miniaturas": "Theme, language, styles, colors of the panes, their frames, each folder and the tree levels, whether the general terminal spans the whole window, the column widths and the thumbnail size",
+    "Color de esta carpeta": "Color of this folder",
+    "Otro color…": "Other color…",
+    "También sus subcarpetas": "Also its subfolders",
+    "Quitar el color": "Remove the color",
+    "Tiene el color de {folder}": "Has the color of {folder}",
+    "Color de la carpeta": "Folder color",
+    "El color viene de una carpeta superior: quítalo allí": "The color comes from a parent folder: remove it there",
+    "Set FOLDERCOLOR admite un color como #e5484d, Off o Menu": "Set FOLDERCOLOR accepts a color such as #e5484d, Off or Menu",
+    "Cambiar el color…": "Change the color…",
+    "Una carpeta con color lleva una raya de ese color en su pestaña y una franja bajo la barra de su panel; el marco del panel sigue indicando el origen y el destino. Para darle color a una carpeta: clic derecho en el panel → Color de esta carpeta. Si varias reglas valen, manda la de la carpeta más cercana.": "A folder with a color has a line of that color on its tab and a band below its pane bar; the pane frame still shows the source and the destination. To give a folder a color: right-click the pane → Color of this folder. If several rules apply, the one for the nearest folder wins.",
+    "Carpetas con color:": "Folders with a color:",
+    "(solo esta carpeta)": "(only this folder)",
+    "Colores por carpeta": "Folder colors"
   }
 }

@@ -19,6 +19,7 @@ Qué incluye la versión 1.0, sus límites y lo que falta por verificar.
 | Función | Estado |
 | --- | --- |
 | Doble panel, origen y destino, pestañas | Sí. Cada pestaña mide lo que su nombre y su `x`. Las que no caben pasan a otra fila o, si se desactiva esa opción, al menú `»`. Al activar una pestaña oculta, la barra se desplaza y las primeras pueden quedar fuera |
+| Colores por carpeta | Una raya de color en la pestaña y una franja bajo la barra del panel; el marco de origen y destino no cambia. Por carpeta, con o sin sus subcarpetas (manda la más cercana); también para rutas de un servidor, comparando el texto. Desde el clic derecho del panel, `Set FOLDERCOLOR` o Preferencias → Pestañas → Colores por carpeta. Viajan con la configuración, con la carpeta personal cambiada por la de este equipo |
 | Árbol de carpetas | Inicio (Home en Linux), Favoritos y unidades, con carga en segundo plano y actualización automática. Inicio solo lista las carpetas estándar. En Linux, también Dispositivos: se leen con `lsblk` cada 3 segundos y se ocultan los mismos que oculta el escritorio (arranque EFI, reservada y recuperación de Windows, intercambio, miembros de RAID o LVM, cifrados, snaps), con su sistema de archivos, tipo, tamaño, ocupado, libre y una barra de uso; se montan, desmontan y expulsan con UDisks por D-Bus, con una sola conexión con el bus del sistema que se abre al arrancar y se conserva; la contraseña la pide el propio sistema (polkit). Si esa conexión no se pudo abrir, se usa `udisksctl`. Los cifrados con LUKS no se muestran: no hay forma de desbloquearlos desde aquí. En Windows, las unidades del árbol muestran también su sistema de archivos, tipo, tamaño, ocupado, libre y una barra de uso. No incluye Red, Papelera ni servicios en la nube como secciones propias |
 | «Este equipo» | En Windows, de solo lectura: unidades agrupadas por tipo, con capacidad, espacio libre, barra de uso y sistema de archivos. Una unidad USB que no informa de su tipo va a «Otras». Las de red no muestran capacidad, para no bloquearse si están desconectadas |
 | Barras movibles | Con asa de arrastre, bloqueo y posición guardada. El menú, los estilos y la localización solo admiten posición horizontal. Para acoplar una barra abajo hay que soltarla casi en el borde |
@@ -79,7 +80,7 @@ Qué incluye la versión 1.0, sus límites y lo que falta por verificar.
 
 ### Sin implementar
 
-Scripts, colecciones, etiquetas y colores, borrado seguro, envío por correo, bloqueo de pestañas, colores de borde por carpeta, editor de grupos de pestañas y cerrar una pestaña al expulsar su dispositivo.
+Scripts, colecciones, etiquetas y colores, colores por tipo de archivo (propuesta en `docs/PLAN_COLORES_POR_TIPO.md`), borrado seguro, envío por correo, bloqueo de pestañas, editor de grupos de pestañas y cerrar una pestaña al expulsar su dispositivo.
 
 ## Lo que falta por verificar
 

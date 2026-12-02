@@ -32,6 +32,7 @@ from .model import COLUMNS, EntryRole, FileModel, GenerationRole, GitRole, folde
 from ..core.i18n import N_, tr
 
 COLUMN_INDEX = {key: index for index, (key, _label) in enumerate(COLUMNS)}
+FOLDER_BAND_HEIGHT = 4  # la franja del color de la carpeta, bajo la barra del panel
 INDENT = 14
 CHEVRON = 15
 NAME_PADDING = 32    # márgenes e icono de 16 px
@@ -1840,6 +1841,12 @@ class FileView(QWidget):
         bar_frame_layout.setContentsMargins(0, 0, 0, 0)
         bar_frame_layout.addWidget(self.pane_bar)
         layout.addWidget(bar_frame)
+        self.color_band = QFrame()  # el color de la carpeta, si tiene: una franja bajo la barra del panel
+        self.color_band.setObjectName("folderColorBand")
+        self.color_band.setFixedHeight(FOLDER_BAND_HEIGHT)
+        self.color_band.hide()
+        self.folder_color = ""
+        layout.addWidget(self.color_band)
         layout.addWidget(self.stack, 1)
         layout.addWidget(self.filter_edit)
         layout.addWidget(self.find_bar)
@@ -2409,6 +2416,13 @@ class FileView(QWidget):
     def _uses_details(self) -> bool:
         """«Este equipo» siempre va en detalles: sus columnas de capacidad y uso no caben en otra vista."""
         return self.view_mode == "details" or self.path == COMPUTER_PATH
+
+    def set_folder_color(self, color: str | None) -> None:
+        """La franja del color de la carpeta que se muestra; sin color, no hay franja."""
+        self.folder_color = color or ""
+        if color:
+            self.color_band.setStyleSheet(f"QFrame#folderColorBand {{ background: {color}; border: none; }}")
+        self.color_band.setVisible(bool(color))
 
     def copy_view_settings(self, other: "FileView") -> None:
         """Para duplicar una pestaña: misma vista, mismo orden y mismo historial."""

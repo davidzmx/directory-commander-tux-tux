@@ -10,7 +10,7 @@ import tempfile
 from dataclasses import replace
 
 from PySide6.QtCore import QByteArray, QEvent, QFile, QMimeDatabase, QPoint, QProcess, QSize, QStandardPaths, QStorageInfo, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QAction, QActionGroup, QCursor, QIcon, QImageReader, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QImageReader, QKeySequence
 from PySide6.QtWidgets import QProxyStyle, QStyle
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
-from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, styles, tab_settings, windows_shell
+from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, styles, tab_settings, windows_shell
 from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
@@ -50,6 +50,7 @@ from .model import IMAGE_EXTENSIONS, folder_icon
 from .multimedia import unavailable_reason
 from .share import DEFAULTS_KEY as SHARE_DEFAULTS_KEY, ShareDialog, ShareManager, SharesPanel, SharesWindow, profile_label, profile_password, store_profile_password
 from .share import in_window as shares_in_window
+from .folder_colors_page import swatch as _swatch
 from .share import profiles as share_profiles
 from .preview import MetadataPanel, PreviewPane
 from .pane_frame import FramedSplitter
@@ -313,6 +314,7 @@ class PaneGroup(QTabWidget):
         self.window_ = window
         self.settings = tab_settings.normalize(None)
         self.setTabBar(PaneTabBar(self))
+        self.tabBar().band_color = self._band_color
         self.setMovable(True)
         self.setDocumentMode(True)
         self.setUsesScrollButtons(True)
@@ -472,6 +474,10 @@ class PaneGroup(QTabWidget):
         if view.tab_name and remote.is_remote(view.path):
             name = f"{name} ({remote_host(view.path)})"
         return f"{index + 1} {name}" if self.settings["show_index"] else name
+
+    def _band_color(self, index: int) -> str | None:
+        view = self.widget(index)
+        return folder_colors.color_for(self.window_.config.get(folder_colors.KEY), view.path) if view is not None else None
 
     def _tab_icon(self, view: FileView):
         if remote.is_remote(view.path):
@@ -2669,6 +2675,7 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _view_path_changed(self, view: FileView) -> None:
         for group in self.groups:
             group.retitle(view)
+        self._apply_folder_color(view)
         if hasattr(self, "location") and view is self.groups[self.active_side].current:
             self._update_roles()
             self._sync_tree()
@@ -4025,6 +4032,77 @@ class MainWindow(ExtraCommands, QMainWindow):
                 raise ValueError(tr("No hay ningún perfil de conexión llamado «{name}»", name=key))
             self.connect_remote(profile, self.source)
 
+    # ------------------------------------------------------------------ el color de cada carpeta
+    def _apply_folder_color(self, view: FileView) -> None:
+        view.set_folder_color(folder_colors.color_for(self.config.get(folder_colors.KEY), view.path))
+        for group in self.groups:
+            if group.indexOf(view) >= 0:
+                group.tabBar().update()
+
+    def _folder_colors_changed(self) -> None:
+        for view in self.all_views():
+            self._apply_folder_color(view)
+
+    def set_folder_color(self, path: str, color: str | None, subfolders: bool | None = None) -> None:
+        """Pone o quita (None) el color de esa carpeta. `subfolders` None conserva lo que tuviera; de serie, también sus subcarpetas."""
+        rules = self.config.get(folder_colors.KEY)
+        if color is None:
+            rules = folder_colors.without(rules, path)
+        else:
+            own = folder_colors.own_rule(rules, path)
+            keep = own["subfolders"] if own is not None else True
+            rules = folder_colors.with_color(rules, path, color, keep if subfolders is None else subfolders)
+        self.config[folder_colors.KEY] = rules
+        self._save_config()
+        self._folder_colors_changed()
+
+    def _set_foldercolor(self, value: str) -> None:
+        """#rrggbb, ese color para la carpeta del panel activo (y sus subcarpetas); Off, quitárselo; Menu, el menú de colores."""
+        key = value.strip()
+        path = self.source.path
+        if key.lower() == "menu":
+            self.build_folder_color_menu(path).exec(QCursor.pos())
+        elif key.lower() == "off":
+            own = folder_colors.own_rule(self.config.get(folder_colors.KEY), path)
+            if own is None and folder_colors.rule_for(self.config.get(folder_colors.KEY), path) is not None:
+                raise ValueError(tr("El color viene de una carpeta superior: quítalo allí"))
+            self.set_folder_color(path, None)
+        elif QColor(key).isValid() and key.startswith("#") and len(key) == 7:
+            self.set_folder_color(path, key)
+        else:
+            raise ValueError(tr("Set FOLDERCOLOR admite un color como #e5484d, Off o Menu"))
+
+    def build_folder_color_menu(self, path: str, menu: QMenu | None = None) -> QMenu:
+        """Los colores para esa carpeta, «Otro color…», si vale para sus subcarpetas y quitarlo."""
+        menu = menu or QMenu(self)
+        rules = self.config.get(folder_colors.KEY)
+        own = folder_colors.own_rule(rules, path)
+        inherited = folder_colors.rule_for(rules, path) if own is None else None
+        current = own["color"] if own else None
+        for color in folder_colors.PALETTE:
+            item = menu.addAction(_swatch(color), color, lambda c=color: self.set_folder_color(path, c))
+            item.setCheckable(True)
+            item.setChecked(color == current)
+        menu.addAction(tr("Otro color…"), lambda: self._pick_folder_color(path, current))
+        menu.addSeparator()
+        subfolders = menu.addAction(tr("También sus subcarpetas"))
+        subfolders.setCheckable(True)
+        subfolders.setChecked(own["subfolders"] if own else True)
+        subfolders.setEnabled(own is not None)
+        subfolders.toggled.connect(lambda on: self.set_folder_color(path, own["color"], on) if own else None)
+        remove = menu.addAction(tr("Quitar el color"), lambda: self.set_folder_color(path, None))
+        remove.setEnabled(own is not None)
+        if inherited is not None:
+            note = menu.addAction(tr("Tiene el color de {folder}", folder=inherited["path"]))
+            note.setEnabled(False)
+        return menu
+
+    def _pick_folder_color(self, path: str, current: str | None) -> None:
+        from PySide6.QtWidgets import QColorDialog
+        chosen = QColorDialog.getColor(QColor(current or folder_colors.PALETTE[0]), self, tr("Color de la carpeta"))
+        if chosen.isValid():
+            self.set_folder_color(path, chosen.name())
+
     def _set_share(self, value: str) -> None:
         """Folder, compartir la carpeta del panel activo; Selected, la carpeta seleccionada; el nombre de un perfil, compartir la del panel
         activo con ese perfil; Off, dejar de compartir la del panel activo; List, mostrar el panel de las carpetas compartidas; Toggle,
@@ -4689,6 +4767,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.breadcrumb.set_folder_menus(menus)
 
     def _preferences_changed(self) -> None:
+        self._folder_colors_changed()
         if self._shares_shown():  # pasar del panel a la ventana, o al revés, se nota ya
             self.show_shares()
         self.apply_theme()
@@ -5355,6 +5434,9 @@ class MainWindow(ExtraCommands, QMainWindow):
         add(tr("Abrir terminal aquí"), "CLI DOSPROMPT", not in_archive and not remote.is_remote(view.path), "terminal")
         add(tr("Añadir a favoritos"), "Favorites ADDDIALOG", icon="favoritesadd")
         menu.addAction(tr("Copiar la ruta de esta carpeta"), lambda: QApplication.clipboard().setText(view.path))
+        if view.path != COMPUTER_PATH and not is_results(view.path) and archive.split_archive_path(view.path) is None:
+            colors_menu = menu.addMenu(_swatch(folder_colors.color_for(self.config.get(folder_colors.KEY), view.path)), tr("Color de esta carpeta"))
+            self.build_folder_color_menu(view.path, colors_menu)
         menu.addSeparator()
         add(tr("Propiedades de esta carpeta"), "Properties CURRENT", local, "properties")
         return self._arrange_menu(menu, context_menu.FOLDER)

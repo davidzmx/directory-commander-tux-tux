@@ -28,6 +28,7 @@ from .preference_pages import PreferencePages
 from .sessions_page import SessionsPage
 from .sftp import SftpPage
 from .share import ShareProfilesPage
+from .folder_colors_page import FolderColorsPage
 from .system_pages import ComparePage, FileManagerPage, GitPage
 from .tab_settings_pages import TabSettingsPages
 
@@ -504,6 +505,8 @@ class PreferencesDialog(QDialog):
             self.pages.addTab(_scrolling_page(form), title, tr("General"))
         for title, page in self.tabs.pages:
             self.pages.addTab(page, title, tr("Pestañas"))
+        self.folder_colors_page = FolderColorsPage(config)
+        self.pages.addTab(self.folder_colors_page, tr("Colores por carpeta"), tr("Pestañas"))
         self.menus = ContextMenuPages(config, sample_folder, sample_items)
         self.shell_items = self.menus.shell_items
         for title, page in self.menus.pages:
@@ -753,6 +756,7 @@ class PreferencesDialog(QDialog):
         self.git_page.apply_to(config)
         self.sftp_page.apply_to(config)
         self.share_page.apply_to(config)
+        self.folder_colors_page.apply_to(config)
         self.file_manager_page.apply_to(config)
         config["unfold_archives"] = self.unfold_archives.isChecked()
         config["path_folder_menus"] = self.path_folder_menus.isChecked()
