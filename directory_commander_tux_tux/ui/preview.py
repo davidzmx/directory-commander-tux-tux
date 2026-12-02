@@ -17,6 +17,7 @@ from .background import run_bg
 from .code_view import CodeHighlighter, JsonTree, MarkdownView, is_json, is_markdown, json_lexer, lexer_for, pretty_json
 from .icons import themed
 from .model import IMAGE_EXTENSIONS, image_reader
+from .multimedia import unavailable_reason
 from ..core.i18n import current_language, tr
 
 TEXT_LIMIT = 256 * 1024
@@ -165,17 +166,48 @@ class PreviewPane(QWidget):
     # ---------------------------------------------------------------- vídeo y audio
     def _start_media(self) -> None:
         if self.media is None:
-            try:
-                from .media_player import MediaPlayer
-            except ImportError as exc:  # en Linux puede faltar una biblioteca del sistema
-                self._show_info(self._generation, tr("No se puede reproducir: Qt Multimedia no está disponible\n{exc}", exc=exc))
+            reason = unavailable_reason()
+            if reason:  # en Linux puede faltar una biblioteca del sistema: se ve lo que se pueda sin reproducirlo
+                self._show_without_player(self._generation, self._media_path, reason)
                 return
+            from .media_player import MediaPlayer
             self.media = MediaPlayer(self.config)
             self.media.failed.connect(self._media_failed)
             self.media.customizeRequested.connect(lambda: self.customize_controls())
             self.stack.addWidget(self.media)
         self.media.load(self._media_path, None if self.autoplay_allowed() else False)
         self.stack.setCurrentWidget(self.media)
+
+    def _show_without_player(self, generation: int, path: str, reason: str) -> None:
+        """Sus datos y, si es un vídeo y hay FFmpeg, un fotograma. Con el motivo de que no se reproduzca, para poder arreglarlo."""
+        self._show_info(generation, tr("Cargando…"))
+        ffmpeg_dir = self.config.get("ffmpeg_dir", "")
+
+        def work(_sink):
+            info = media_info.read_media_info(path, ffmpeg_dir)
+            frame = None
+            if info is not None and info.width:
+                data = media_info.video_frame(path, ffmpeg_dir, info.duration, 640)
+                if data:
+                    frame = QPixmap()
+                    frame.loadFromData(data)
+            return info, frame
+
+        def done(result) -> None:
+            if generation != self._generation:
+                return
+            info, frame = result
+            details = _media_summary(info)
+            text = tr("No se puede reproducir aquí. {reason}", reason=reason)
+            if frame is not None and not frame.isNull():
+                self.title.setText(self.title.text() + "<br>" + _escape(details).replace("\n", "<br>") + "<br><i>" + _escape(text) + "</i>")
+                self._pixmap = frame
+                self.stack.setCurrentWidget(self.image)
+                self._fit_image()
+            else:
+                self._show_info(generation, "\n\n".join(part for part in (details, text) if part))
+
+        run_bg(work, done, lambda exc: self._show_info(generation, tr("No se puede reproducir aquí. {reason}", reason=reason)))
 
     def _media_failed(self, message: str) -> None:
         self.media.clear()
@@ -645,3 +677,21 @@ def _decode_text(raw: bytes) -> str | None:
     if b"\0" in raw[:8192]:
         return None
     return raw.decode("utf-8", "replace")
+
+
+def _media_summary(info) -> str:
+    """Una línea con lo principal de un vídeo o un sonido: medidas, duración, códecs y, si las tiene, sus etiquetas."""
+    if info is None:
+        return ""
+    parts = []
+    if info.width and info.height:
+        parts.append(f"{info.width} × {info.height}")
+    if info.duration:
+        parts.append(media_info.format_duration(info.duration))
+    codecs = " / ".join(media_info.codec_name(codec) for codec in (info.codec, info.audio_codec) if codec)
+    if codecs:
+        parts.append(codecs)
+    if info.bitrate:
+        parts.append(f"{round(info.bitrate / 1000)} kb/s")
+    tags = " — ".join(tag for tag in (info.artist, info.title) if tag)
+    return " · ".join(parts) + (f"\n{tags}" if tags else "")

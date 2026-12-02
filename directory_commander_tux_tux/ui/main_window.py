@@ -46,6 +46,7 @@ from .folder_tree import PATH_ROLE, FolderTree
 from .icons import app_icon, themed
 from .image_viewer import ImageViewer
 from .model import IMAGE_EXTENSIONS, folder_icon
+from .multimedia import unavailable_reason
 from .preview import MetadataPanel, PreviewPane
 from .pane_frame import FramedSplitter
 from .terminal import GENERAL_TOGGLE_SHORTCUT, TOGGLE_SHORTCUT, ShellBox, TerminalView
@@ -4300,12 +4301,15 @@ class MainWindow(ExtraCommands, QMainWindow):
         return viewer
 
     def _new_video_viewer(self, paths: list[str], start: int, view: FileView | None = None):
-        """Ventana de vídeo, o None si Qt Multimedia no está disponible. Se importa aquí porque iniciarlo lleva tiempo."""
-        try:
-            from .video_viewer import VideoViewer
-        except ImportError as exc:  # en Linux puede faltar una biblioteca del sistema
-            self.log.log(tr("Qt Multimedia no está disponible: {exc}", exc=exc))
+        """Ventana de vídeo, o None si Qt Multimedia no está disponible: entonces se abre con la aplicación del sistema, diciendo por qué.
+        Se importa aquí porque iniciarlo lleva tiempo."""
+        reason = unavailable_reason()  # en Linux puede faltar una biblioteca del sistema
+        if reason:
+            message = tr("Se abre con la aplicación del sistema porque no se puede reproducir aquí. {reason}", reason=reason)
+            self.log.log(message)
+            self.statusBar().showMessage(message, 20000)
             return None
+        from .video_viewer import VideoViewer
         self.preview.pause_media()
         viewer = VideoViewer(self.config, paths, start, host=self, origin=view)
         self._viewers = [v for v in self._viewers if _alive(v)] + [viewer]

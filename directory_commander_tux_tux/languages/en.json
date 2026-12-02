@@ -1104,7 +1104,6 @@
     "No se puede leer {name}": "Cannot read {name}",
     "No se puede mover la raíz de una unidad": "The root of a drive cannot be moved",
     "No se puede renombrar dentro de un comprimido": "Cannot rename inside an archive",
-    "No se puede reproducir: Qt Multimedia no está disponible\n{exc}": "Cannot play: Qt Multimedia is not available\n{exc}",
     "No se pueden crear enlaces con elementos de un comprimido": "Links cannot be created with items from an archive",
     "No se sabe": "Unknown",
     "No se sabe a qué disco pertenece {device}": "The disk {device} belongs to is unknown",
@@ -1282,7 +1281,6 @@
     "Puntos": "Points",
     "Push": "Push",
     "Píxeles distintos: {count} ({percent} %)": "Different pixels: {count} ({percent} %)",
-    "Qt Multimedia no está disponible: {exc}": "Qt Multimedia is not available: {exc}",
     "Quedó como {temp}: {restore_exc}": "It remained as {temp}: {restore_exc}",
     "Quitar": "Remove",
     "Quitar archivos de los añadidos con Add, sin perder sus cambios": "Remove files added with Add, keeping their changes",
@@ -2026,6 +2024,11 @@
     "Un servidor FTP no tiene terminal": "An FTP server has no terminal",
     "Fecha de captura": "Date taken",
     "Cámara": "Camera",
-    "Al dejar el ratón sobre una pestaña, mostrar una vista previa de su contenido": "When hovering over a tab, show a preview of its contents"
+    "Al dejar el ratón sobre una pestaña, mostrar una vista previa de su contenido": "When hovering over a tab, show a preview of its contents",
+    "Falta la biblioteca libva del sistema ({library}), que Qt necesita para reproducir aunque no se use la tarjeta gráfica. En Debian y Ubuntu se instala con: sudo apt install libva2 libva-drm2 libva-x11-2": "The system library libva ({library}) is missing; Qt needs it to play media even without using the graphics card. On Debian and Ubuntu install it with: sudo apt install libva2 libva-drm2 libva-x11-2",
+    "Falta la biblioteca del sistema {library}, que Qt necesita para reproducir": "The system library {library} is missing; Qt needs it to play media",
+    "Qt Multimedia no se puede cargar: {exc}": "Qt Multimedia cannot be loaded: {exc}",
+    "No se puede reproducir aquí. {reason}": "It cannot be played here. {reason}",
+    "Se abre con la aplicación del sistema porque no se puede reproducir aquí. {reason}": "Opening it with the system application because it cannot be played here. {reason}"
   }
 }
