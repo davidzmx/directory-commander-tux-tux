@@ -767,7 +767,7 @@ def test_a_connected_tab_and_its_tree_show_a_blinking_light(window, server):
 def test_settings_menu_opens_the_profiles(window, monkeypatch):
     opened = []
     monkeypatch.setattr(window, "open_preferences", lambda **kwargs: opened.append(kwargs))
-    action = next(action for menu in window.menuBar().findChildren(QMenu) for action in menu.actions() if action.text() == "Perfiles SSH/SFTP…")
+    action = next(action for menu in window.menuBar().findChildren(QMenu) for action in menu.actions() if action.text() == "Perfiles SSH/SFTP/FTP…")
     action.trigger()
     assert opened == [{"sftp_page": True}]
 

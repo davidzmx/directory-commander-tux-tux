@@ -86,9 +86,56 @@ def inner_of(path: str) -> str:
 
 def server_parts(server: str) -> tuple[str, str, int]:
     """(usuario, servidor, puerto) de un nombre de conexión."""
-    user, rest = server.partition("://")[2].split("@", 1) if "://" in server else server.split("@", 1)
-    host, port = rest.rsplit(":", 1)
+    rest = server.partition("://")[2] if "://" in server else server
+    user, _at, rest = rest.rpartition("@")
+    host, colon, port = rest.rpartition(":") if not rest.endswith("]") else (rest, "", "")
+    if not colon or not port.isdigit():  # escrita a mano sin puerto
+        host, port = rest, str(DEFAULT_PORTS[protocol_of(server)])
     return user, host.strip("[]"), int(port)
+
+
+@dataclass
+class Address:
+    """Una dirección escrita a mano, como en otros programas: `ftp://servidor:3721/carpeta`, con o sin usuario, contraseña y puerto."""
+    protocol: str
+    user: str
+    host: str
+    port: int
+    inner: str
+    password: str | None = None
+
+    @property
+    def server(self) -> str:
+        return server_key(self.user, self.host, self.port, self.protocol)
+
+
+def parse_address(path: str, default_user: str = "") -> Address | None:
+    """None si no es una dirección de servidor que se entienda. Sin usuario, en FTP se entra como anónimo, igual que haría un navegador;
+    en SFTP, con `default_user`."""
+    if not is_remote(path):
+        return None
+    protocol = protocol_of(path)
+    rest = path.partition("://")[2]
+    slash = rest.find("/")
+    authority, inner = (rest, "/") if slash < 0 else (rest[:slash], rest[slash:])
+    credentials, at, hostport = authority.rpartition("@")
+    user, _colon, password = credentials.partition(":") if at else ("", "", "")
+    if hostport.startswith("["):  # IPv6 entre corchetes
+        host, _bracket, after = hostport[1:].partition("]")
+        port_text = after[1:] if after.startswith(":") else ""
+    else:
+        host, _colon, port_text = hostport.partition(":")
+    from urllib.parse import unquote
+    user, password = unquote(user), unquote(password)
+    try:
+        port = int(port_text) if port_text else DEFAULT_PORTS[protocol]
+    except ValueError:
+        return None
+    user = user or ("anonymous" if protocol != "sftp" else default_user)
+    if not host or not user or not 0 < port < 65536 or any(ch.isspace() or ch in "/@" for ch in host):
+        return None
+    inner = posixpath.normpath("/" + unquote(inner).lstrip("/"))
+    return Address(protocol, user, host, port, "/" if inner == "//" else inner, password or None)
 
 
 def make_path(server: str, inner: str = "/") -> str:
@@ -174,6 +221,7 @@ def profile_from(raw) -> Profile | None:
         return None
     name, host, user = (str(raw.get(key) or "").strip() for key in ("name", "host", "user"))
     protocol = raw.get("protocol") if raw.get("protocol") in PROTOCOLS else "sftp"
+    user = user or ("anonymous" if protocol != "sftp" else "")  # en FTP, sin usuario se entra como anónimo
     port = raw.get("port", DEFAULT_PORTS[protocol])
     if not name or not host or not user or not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         return None

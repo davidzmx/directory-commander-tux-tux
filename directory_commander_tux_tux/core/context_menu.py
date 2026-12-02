@@ -17,7 +17,7 @@ DEFAULT_LAYOUTS: dict[str, list[str]] = {
              N_("Nueva carpeta"), N_("Nuevo archivo de texto"), N_("Nuevo ZIP vacío"), SEPARATOR,
              N_("Ver"), THUMBNAIL_SIZE, N_("Ordenar por"), N_("Vista plana"), N_("Mostrar ocultos"), SEPARATOR,
              N_("Seleccionar todo"), N_("Actualizar"), N_("Calcular tamaños de carpetas"), N_("Uso del disco…"), SEPARATOR,
-             N_("Abrir en una pestaña nueva"), N_("Dividir panel - Horizontal"), N_("Dividir panel - Vertical"), N_("Cerrar este panel"), N_("Solo la terminal en este panel"), N_("Panel remoto (SFTP)…"), N_("Desconectar del servidor"), N_("Abrir terminal aquí"), N_("Añadir a favoritos"), N_("Copiar la ruta de esta carpeta"), SEPARATOR,
+             N_("Abrir en una pestaña nueva"), N_("Dividir panel - Horizontal"), N_("Dividir panel - Vertical"), N_("Cerrar este panel"), N_("Solo la terminal en este panel"), N_("Panel remoto (SFTP/FTP)…"), N_("Desconectar del servidor"), N_("Abrir terminal aquí"), N_("Añadir a favoritos"), N_("Copiar la ruta de esta carpeta"), SEPARATOR,
              SHELL_ITEMS, SEPARATOR,
              N_("Propiedades de esta carpeta")],
     FILE: [N_("Abrir"), OPEN_WITH, N_("Editar Markdown"), N_("Ver JSON"), BROWSE_ARCHIVE, N_("Abrir en una pestaña nueva"), N_("Añadir a favoritos"), N_("Ver imágenes"), THUMBNAIL_SIZE, SEPARATOR,
@@ -62,6 +62,14 @@ def _strings(value) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+# Opciones que cambiaron de nombre: lo guardado con el anterior sigue en su sitio, y oculta si lo estaba.
+_RENAMED = {"Panel remoto (SFTP)…": "Panel remoto (SFTP/FTP)…"}
+
+
+def _renamed(keys: list[str]) -> list[str]:
+    return [_RENAMED.get(key, key) for key in keys]
+
+
 def normalize_layout(raw, which: str) -> dict:
     """Orden y elementos ocultos de un menú. Lo que no se conoce se descarta, y lo que falta vuelve a su sitio:
     así, una opción nueva del programa aparece aunque la configuración se guardara antes de existir."""
@@ -69,8 +77,8 @@ def normalize_layout(raw, which: str) -> dict:
     defaults = DEFAULT_LAYOUTS[which]
     known = set(defaults) - {SEPARATOR}
     order: list[str] = []
-    stored = _strings(source.get("order"))
-    if stored in _PREVIOUS_DEFAULTS.get(which, []):
+    stored = _renamed(_strings(source.get("order")))
+    if stored in [_renamed(previous) for previous in _PREVIOUS_DEFAULTS.get(which, [])]:
         stored = list(defaults)
     for key in stored:
         if key == SEPARATOR or (key in known and key not in order):
@@ -83,7 +91,7 @@ def normalize_layout(raw, which: str) -> dict:
                 continue
             previous = next((k for k in reversed(defaults[:position]) if k != SEPARATOR and k in order), None)
             order.insert(order.index(previous) + 1 if previous else 0, key)
-    return {"order": order, "hidden": [key for key in dict.fromkeys(_strings(source.get("hidden"))) if key in known]}
+    return {"order": order, "hidden": [key for key in dict.fromkeys(_renamed(_strings(source.get("hidden")))) if key in known]}
 
 
 def normalize(raw) -> dict:

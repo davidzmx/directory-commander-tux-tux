@@ -155,6 +155,7 @@ class ProfileDialog(QDialog):
         self.form.setRowVisible(self.auth, ssh)
         self.form.setRowVisible(self.key_row, ssh)
         self.form.setRowVisible(self.verify_cert, protocol == "ftps")
+        self.user.setPlaceholderText("" if ssh else tr("Vacío: anónimo"))
         self.plain_warning.setVisible(protocol == "ftp")
         self._auth_changed()
 
@@ -186,7 +187,8 @@ class ProfileDialog(QDialog):
 
     def _problem(self, profile: remote.Profile | None) -> str:
         if profile is None:
-            return tr("Faltan el servidor o el usuario, o tienen espacios o caracteres que no pueden llevar")
+            return (tr("Faltan el servidor o el usuario, o tienen espacios o caracteres que no pueden llevar") if self.protocol.currentData() == "sftp"
+                    else tr("Falta el servidor, o el servidor o el usuario tienen espacios o caracteres que no pueden llevar"))
         if profile.auth == "key" and not profile.key_file:
             return tr("Elige el archivo de la clave privada")
         return ""
@@ -427,14 +429,16 @@ class RemoteConnector(QObject):
         self.window = window
         self.report = report
 
-    def open(self, profile: remote.Profile, done, password: str | None = None, typed: bool = False) -> None:
+    def open(self, profile: remote.Profile, done, password: str | None = None, typed: bool = False, refused=None) -> None:
+        """`refused()`, si se da, en lugar de pedir la contraseña cuando el servidor no acepta el usuario: para una dirección escrita a mano,
+        que entró como anónimo y quizá necesite otro usuario."""
         server = profile.server
         if password is None and profile.auth != "agent":
             password = _session_passwords.get(server) or (remote.stored_password(server) if profile.save_password else None)
         self.window.statusBar().showMessage(tr("Conectando con {server}…", server=profile.host), 15000)
         run_bg(lambda _sink: remote.connect(profile, password),
                on_done=lambda connection: self._connected(profile, password, typed, connection, done),
-               on_error=lambda exc: self._failed(profile, password, exc, done))
+               on_error=lambda exc: self._failed(profile, password, exc, done, refused))
 
     def _connected(self, profile, password, typed: bool, connection, done) -> None:
         self.window.statusBar().showMessage(tr("Conectado con {server}", server=profile.host), 4000)
@@ -444,7 +448,7 @@ class RemoteConnector(QObject):
                 self.report(tr("No hay un llavero del sistema donde guardar la contraseña: se recordará hasta cerrar el programa"))
         done(connection)
 
-    def _failed(self, profile, password, exc, done) -> None:
+    def _failed(self, profile, password, exc, done, refused=None) -> None:
         self.window.statusBar().clearMessage()
         if isinstance(exc, remote.UnknownHostKey):
             question = tr("No se conoce el servidor {host}.\n\nSu huella {kind} es:\n{fingerprint}\n\n"
@@ -460,6 +464,9 @@ class RemoteConnector(QObject):
                 QMessageBox.warning(self.window, tr("Servidor desconocido"), tr("No se pudo guardar en known_hosts: {exc}", exc=error))
                 return
             self.open(profile, done, password, typed=False)
+            return
+        if isinstance(exc, remote.AuthenticationNeeded) and refused is not None:
+            refused()
             return
         if isinstance(exc, remote.AuthenticationNeeded):
             if exc.wrong:

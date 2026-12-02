@@ -1790,7 +1790,7 @@ class FileView(QWidget):
         bar.addWidget(self._tool("treepane", tr("Mostrar u ocultar el árbol de carpetas de este panel"), "Set PANETREE=Toggle"))
         bar.addWidget(self._tool("terminalpane", tr("Mostrar u ocultar la terminal de este panel"), "Set TERMINAL=Toggle"))
         bar.addWidget(self._tool("terminalonly", tr("Mostrar solo la terminal en este panel"), "Set TERMINALPANE=On"))
-        bar.addWidget(self._tool("remote", tr("Conectar este panel a un servidor por SFTP"), "Set SFTP=Menu"))
+        bar.addWidget(self._tool("remote", tr("Conectar este panel a un servidor por SFTP/FTP"), "Set SFTP=Menu"))
         bar.addWidget(self._tool("disconnect", tr("Desconectar este panel del servidor"), "Set SFTP=Off"))
         self._on_server = False
         self.send_button = self._tool("sendright", tr("Mostrar esta carpeta en el otro visualizador de archivos"), "Go DEST")

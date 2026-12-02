@@ -382,3 +382,91 @@ def test_the_profile_dialog_adapts_to_the_protocol(window):
     assert (profile.protocol, profile.port, profile.verify_cert, profile.auth) == ("ftps", 2121, False, "password")
     again = sftp.ProfileDialog(profile)
     assert again.protocol.currentData() == "ftps" and again.port.value() == 2121 and not again.verify_cert.isChecked()
+
+
+# ------------------------------------------------------------------ direcciones escritas a mano
+def test_typed_addresses_are_understood():
+    found = remote.parse_address("ftp://192.168.0.16:3721")
+    assert (found.server, found.inner, found.password) == ("ftp://anonymous@192.168.0.16:3721", "/", None)
+    found = remote.parse_address("ftp://ana:se%40c@nas/Mis%20fotos/")
+    assert (found.server, found.inner, found.password) == ("ftp://ana@nas:21", "/Mis fotos", "se@c")
+    assert remote.parse_address("sftp://srv/etc", "david").server == "david@srv:22"
+    assert remote.parse_address("sftp://srv/etc") is None  # sin usuario no se sabe con quién entrar
+    assert remote.parse_address("ftp://srv:puerto/") is None and remote.parse_address("/home") is None
+    assert remote.server_parts("ftp://192.168.0.16:3721") == ("", "192.168.0.16", 3721)
+
+
+def test_typing_an_ftp_address_connects_like_a_browser(window, server, answers, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("tests.ftp_server.USER", "anonymous")
+    monkeypatch.setattr("tests.ftp_server.PASSWORD", "anonymous@")  # lo que envía ftplib al entrar como anónimo
+    window.config[sftp.PROFILES_KEY] = []  # sin un perfil de ese servidor
+    write(on_server(server, "Music/tema.mp3"), b"x")
+    view = window.groups[1].current
+    window._view_activated(view)
+    local = view.path
+    view.navigate(f"ftp://127.0.0.1:{server.port}/Music")
+    target = f"ftp://anonymous@127.0.0.1:{server.port}/Music"
+    assert wait_until(lambda: view.path == target and "tema.mp3" in {entry.name for entry in view.model.entries})
+    assert answers["passwords"] == [] and answers.get("warnings") is None  # sin preguntar nada
+    assert sftp.profiles(window.config) == []  # no se guarda como perfil
+    window.run_command("Set SFTP=Off")
+    assert view.path == local  # vuelve adonde estaba
+
+
+def test_a_typed_address_uses_the_saved_profile_of_that_server(window, server, answers):  # noqa: F811
+    view = window.groups[1].current
+    window._view_activated(view)
+    view.navigate(f"ftp://127.0.0.1:{server.port}/")  # sin usuario: el del perfil «NAS»
+    assert wait_until(lambda: view.path == f"ftp://{USER}@127.0.0.1:{server.port}/")
+    assert len(answers["passwords"]) == 1  # la del perfil, que no estaba guardada
+
+
+def test_when_anonymous_is_refused_it_asks_for_the_user(window, server, monkeypatch):  # noqa: F811
+    window.config[sftp.PROFILES_KEY] = []
+    asked = []
+
+    def fake_exec(dialog):
+        asked.append((dialog.protocol.currentData(), dialog.host.text(), dialog.port.value(), dialog.user.text()))
+        dialog.user.setText(USER)
+        dialog.password.setText(PASSWORD)
+        dialog.save_profile.setChecked(False)
+        return True
+
+    monkeypatch.setattr(sftp.ProfileDialog, "exec", fake_exec)
+    view = window.groups[1].current
+    window._view_activated(view)
+    view.navigate(f"ftp://127.0.0.1:{server.port}/")
+    assert wait_until(lambda: view.path == f"ftp://{USER}@127.0.0.1:{server.port}/")
+    assert asked == [("ftp", "127.0.0.1", server.port, "")]
+    assert sftp.profiles(window.config) == []
+
+
+def test_a_password_in_the_address_does_not_stay_in_the_history(window, server):  # noqa: F811
+    window.config[sftp.PROFILES_KEY] = []
+    view = window.groups[1].current
+    view.navigate(f"ftp://{USER}:{PASSWORD}@127.0.0.1:{server.port}/")
+    assert wait_until(lambda: view.path == f"ftp://{USER}@127.0.0.1:{server.port}/")
+    assert not any(PASSWORD in item for item in view._history)
+
+
+def test_an_ftp_profile_without_user_logs_in_as_anonymous(window):
+    dialog = sftp.ProfileDialog()
+    dialog.protocol.setCurrentIndex(dialog.protocol.findData("ftp"))
+    dialog.host.setText("192.168.0.16")
+    dialog.port.setValue(3721)
+    assert dialog.user.placeholderText() == "Vacío: anónimo"
+    profile = dialog.profile()
+    assert profile is not None and profile.user == "anonymous" and profile.server == "ftp://anonymous@192.168.0.16:3721"
+    assert dialog._problem(profile) == ""
+    dialog.protocol.setCurrentIndex(dialog.protocol.findData("sftp"))
+    assert dialog.profile() is None and dialog.user.placeholderText() == ""  # por SSH hace falta un usuario
+
+
+def test_the_renamed_remote_pane_option_keeps_its_place_and_hidden_state():
+    from directory_commander_tux_tux.core import context_menu
+    old = list(context_menu.DEFAULT_LAYOUTS[context_menu.FOLDER])
+    old[old.index("Panel remoto (SFTP/FTP)…")] = "Panel remoto (SFTP)…"
+    layout = context_menu.normalize_layout({"order": old[::-1], "hidden": ["Panel remoto (SFTP)…"]}, context_menu.FOLDER)
+    assert "Panel remoto (SFTP/FTP)…" in layout["order"] and "Panel remoto (SFTP)…" not in layout["order"]
+    assert layout["order"].index("Panel remoto (SFTP/FTP)…") == old[::-1].index("Panel remoto (SFTP)…")
+    assert layout["hidden"] == ["Panel remoto (SFTP/FTP)…"]

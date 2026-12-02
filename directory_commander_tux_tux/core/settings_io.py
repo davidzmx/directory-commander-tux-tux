@@ -73,7 +73,7 @@ GROUPS: tuple[Group, ...] = (
     Group("rename", N_("Renombrar"), N_("Los preajustes del renombrado múltiple"), ("rename_presets",)),
     Group("git", N_("Integración con Git"), N_("Si se activa y qué se muestra: rama, usuario, rama en cada panel y marcas en la lista"),
           ("git_enabled", "git_show_branch", "git_show_user", "git_pane_branch", "git_marks", "git_run_commands")),
-    Group(SSH, N_("SSH/SFTP"), N_("Los perfiles, abrir y editar archivos del servidor y la vista previa"),
+    Group(SSH, N_("SSH/SFTP/FTP"), N_("Los perfiles, abrir y editar archivos del servidor y la vista previa"),
           ("ssh_profiles", "sftp_open_files", "sftp_upload", "sftp_preview", "sftp_preview_mb")),
 )
 _GROUP_OF = {key: group.key for group in GROUPS for key in group.keys}
@@ -185,8 +185,10 @@ def _clean_passwords(raw) -> dict[str, str]:
     result = {}
     for server, password in (raw.items() if isinstance(raw, dict) else ()):
         try:
-            remote.server_parts(server)
+            user, host, _port = remote.server_parts(server)
         except (AttributeError, ValueError):
+            continue
+        if not user or not host:  # una conexión siempre lleva usuario y servidor
             continue
         if isinstance(password, str) and password:
             result[server] = password

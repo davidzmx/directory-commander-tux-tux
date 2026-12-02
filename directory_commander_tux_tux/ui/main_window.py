@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import getpass
 import os
 import shutil
 import sys
@@ -64,7 +65,7 @@ MENU_ITEMS = [
     (N_("&Archivo"), N_("Nueva carpeta"), "makedir", "F7", "CreateFolder", True),
     (N_("&Archivo"), N_("Nuevo archivo"), "newfile", "Shift+F7", "CreateFile", True),
     (N_("&Archivo"), N_("Abrir terminal aquí"), "terminal", "Ctrl+Alt+T", "CLI DOSPROMPT", True),
-    (N_("&Archivo"), N_("Panel remoto (SFTP)…"), "remote", None, "Set SFTP=Menu", False),
+    (N_("&Archivo"), N_("Panel remoto (SFTP/FTP)…"), "remote", None, "Set SFTP=Menu", False),
     (N_("&Archivo"), None, None, None, None, False),
     (N_("&Archivo"), N_("Comprimir en ZIP…"), "addtozip", None, "Archive", True),
     (N_("&Archivo"), N_("Extraer en destino"), "extract", None, "Extract", True),
@@ -151,7 +152,7 @@ MENU_ITEMS = [
     (N_("&Ir"), N_("Intercambiar paneles"), "swap", "Ctrl+Shift+X", "Go SWAP", False),
     (N_("&Ir"), N_("Abrir en el otro panel"), "sendright", "Ctrl+Shift+D", "Go DEST", False),
     (N_("&Ajustes"), N_("Preferencias…"), "prefs", "Ctrl+,", "Prefs", False),
-    (N_("&Ajustes"), N_("Perfiles SSH/SFTP…"), "remote", None, "Prefs SFTP", False),
+    (N_("&Ajustes"), N_("Perfiles SSH/SFTP/FTP…"), "remote", None, "Prefs SFTP", False),
     (N_("&Ajustes"), N_("Barras visibles…"), "single", None, "Toolbar LIST", False),
     (N_("&Ajustes"), N_("Bloquear las barras"), None, None, "Set LOCKBARS=Toggle", False),
     (N_("&Ajustes"), N_("Información al pasar el ratón"), None, None, "Set HOVERINFO=Toggle", False),
@@ -714,6 +715,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.config = config or Config()
         self._temp_dirs: list[str] = []
+        self._connecting: set[str] = set()  # servidores a los que se está conectando por una dirección escrita a mano
         self.remote_files = sftp.RemoteFiles(self)
         self.remote_files.changed.connect(self._remote_copy_changed)
         self._remote_connector = sftp.RemoteConnector(self, self._report)
@@ -2323,6 +2325,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.filesDropped.connect(self._files_dropped)
         view.filesDroppedMenu.connect(self._files_dropped_menu)
         view.loadFailed.connect(lambda _v, message: self.statusBar().showMessage(f"⚠ {message}", 8000))
+        # Una dirección de servidor escrita a mano: se conecta en cuanto se ve que no hay conexión.
+        view.loadFailed.connect(lambda v, _message: QTimer.singleShot(0, lambda: self._remote_load_failed(v, v.path)) if remote.is_remote(v.path) else None)
         view.commandRequested.connect(self._view_command)
         view.renamed.connect(self._view_renamed)
         return view
@@ -4019,6 +4023,60 @@ class MainWindow(ExtraCommands, QMainWindow):
         if side is not None and not self._terminal_choices.get(side, "").startswith(SSH_CHOICE):
             self._terminal_pinned.discard(side)
 
+    def _remote_load_failed(self, view: FileView, path: str) -> None:
+        """Una dirección de servidor escrita a mano, sin conexión: se conecta, como haría un navegador. Con su perfil si lo hay;
+        si no, con lo escrito (en FTP sin usuario, como anónimo). Lo que se haya pedido ya, o se esté conectando, no se repite."""
+        if not _alive(view) or view.path != path or not remote.is_remote(path) or remote.is_connected(remote.server_of(path)):
+            return
+        typed_user = "@" in path.partition("://")[2].split("/", 1)[0]
+        address = remote.parse_address(path, getpass.getuser())
+        if address is None:
+            return
+        stored = sftp.profiles(self.config)
+        profile = next((item for item in stored if item.server == address.server), None) or next(
+            (item for item in stored if not typed_user and (item.protocol, item.host, item.port) == (address.protocol, address.host, address.port)), None)
+        from_address = profile is None
+        if from_address:
+            profile = remote.profile_from({"name": address.host, "protocol": address.protocol, "host": address.host,
+                                           "port": address.port, "user": address.user, "save_password": False})
+        if profile is None or profile.server in self._connecting:
+            return
+        self._connecting.add(profile.server)
+        back = next((item for item in reversed(view._history[:view._history_pos]) if not remote.is_remote(item)), "")
+
+        def connected(connection) -> None:
+            self._connecting.discard(profile.server)
+            if not _alive(view) or view.path != path:
+                return
+            if back and not getattr(view, "local_before_remote", ""):
+                view.local_before_remote = back  # adónde vuelve al desconectar
+            self._unpin_terminal_of(view)
+            target = remote.make_path(connection.server, address.inner)
+            if view._history and view._history[view._history_pos] == path:
+                view._history[view._history_pos] = target  # lo escrito podía llevar la contraseña: en el historial queda sin ella
+            view.navigate(target, add_history=False)
+
+        def refused() -> None:
+            # El servidor no acepta ese usuario (o no deja entrar como anónimo): se pregunta con qué datos, ya rellenos.
+            self._connecting.discard(profile.server)
+            if not _alive(view) or view.path != path:
+                return
+            dialog = sftp.ProfileDialog(profile, quick=True, taken=[item.name for item in stored], parent=self)
+            if not typed_user:
+                dialog.user.clear()  # entró como anónimo: hay que escribir el usuario
+            dialog.password.setPlaceholderText(tr("Si la dejas vacía, se pide al conectar"))
+            if not dialog.exec():
+                return
+            chosen = dialog.profile()
+            if dialog.save_profile.isChecked():
+                self.config[sftp.PROFILES_KEY] = [item.to_dict() for item in sftp.profiles(self.config)] + [chosen.to_dict()]
+            password = dialog.typed_password()
+            self._remote_connector.open(chosen, lambda connection: self._show_remote(view, connection), password or None, typed=bool(password))
+
+        self._remote_connector.open(profile, connected, address.password if from_address else None, typed=False,
+                                    refused=refused if from_address else None)
+        QTimer.singleShot(30000, lambda: self._connecting.discard(profile.server))  # si falla de otra forma, se puede volver a intentar
+
     def _can_reconnect(self, path: str) -> bool:
         """Una pestaña remota guardada se restaura si queda un perfil de ese servidor con el que volver a conectar."""
         return remote.is_remote(path) and any(profile.server == remote.server_of(path) for profile in sftp.profiles(self.config))
@@ -4742,7 +4800,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         if self.jobs.running:
             lines.append(tr("Hay {running} operaciones en curso: se cancelarán.", running=self.jobs.running))
         if connections:
-            lines.append(tr("Se cerrarán las conexiones SSH/SFTP con: {servers}.", servers=", ".join(connections)))
+            lines.append(tr("Se cerrarán las conexiones SSH/SFTP/FTP con: {servers}.", servers=", ".join(connections)))
         if not lines and not always and self.config.get("confirm_exit", True) is False:
             return True
         lines.append(tr("¿Salir de {APP_NAME}?", APP_NAME=APP_NAME))
@@ -5073,7 +5131,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         add(tr("Dividir panel - Vertical"), "Set SPLIT=Vertical", can_split, "dualdisplay")
         add(tr("Cerrar este panel"), "Set PANE=Close", self.dual != "Off", "close")
         add(tr("Solo la terminal en este panel"), "Set TERMINALPANE=On", len(self._file_panes()) > 1, "terminalonly")
-        add(tr("Panel remoto (SFTP)…"), "Set SFTP=Menu", not on_server, "remote")
+        add(tr("Panel remoto (SFTP/FTP)…"), "Set SFTP=Menu", not on_server, "remote")
         if on_server:
             add(tr("Desconectar del servidor"), "Set SFTP=Off", icon="disconnect")
         add(tr("Abrir terminal aquí"), "CLI DOSPROMPT", not in_archive and not remote.is_remote(view.path), "terminal")
