@@ -10,6 +10,7 @@ LED_SIZE = 12
 # (brillo, color, borde) encendido y en la otra mitad del parpadeo: más oscuro, pero sin apagarse del todo, como un piloto.
 _LIT = ("#eaffe4", "#36d936", "#137a13")
 _DIM = ("#5f9a5f", "#1d6b1d", "#0f3f0f")
+GREEN, DIM_GREEN = _LIT[1], _DIM[1]  # el verde del foquito y el de su parpadeo, para lo demás que avisa de algo activo, como una carpeta compartida
 
 
 def paint_led(painter: QPainter, rect: QRectF, lit: bool) -> None:

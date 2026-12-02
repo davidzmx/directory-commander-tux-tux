@@ -1792,6 +1792,7 @@ class FileView(QWidget):
         bar.addWidget(self._tool("terminalonly", tr("Mostrar solo la terminal en este panel"), "Set TERMINALPANE=On"))
         bar.addWidget(self._tool("remote", tr("Conectar este panel a un servidor por SFTP/FTP"), "Set SFTP=Menu"))
         bar.addWidget(self._tool("disconnect", tr("Desconectar este panel del servidor"), "Set SFTP=Off"))
+        bar.addWidget(self._tool("share", tr("Compartir esta carpeta en la red local por SFTP o FTP"), "Set SHARE=Folder"))
         self._on_server = False
         self.send_button = self._tool("sendright", tr("Mostrar esta carpeta en el otro visualizador de archivos"), "Go DEST")
         bar.addWidget(self.send_button)
@@ -2094,6 +2095,7 @@ class FileView(QWidget):
         """En un servidor: Conectar no sirve y Desconectar sí."""
         on_server = remote.is_remote(self.path)
         self._bar_tools()["remote"].setEnabled(not on_server)
+        self._bar_tools()["share"].setEnabled(not on_server and os.path.isdir(self.path))  # ni servidores, ni comprimidos, ni «Este equipo»
         if on_server != self._on_server:
             self._on_server = on_server
             self._fit_pane_bar()
@@ -2547,7 +2549,7 @@ class FileView(QWidget):
         Se ocultan primero los que tienen otro camino rápido; Subir es el último."""
         tools = self._bar_tools()
         dual_only = (tools["close"], tools["swap"], self.send_button, tools["terminalonly"])
-        keys = ("terminalonly", "remote", "copypath", "favorites", "home", "refresh", "menu-arrow", "close", "swap", "send", "gitbranch", "thumbnails", "treepane", "terminalpane",
+        keys = ("terminalonly", "share", "remote", "copypath", "favorites", "home", "refresh", "menu-arrow", "close", "swap", "send", "gitbranch", "thumbnails", "treepane", "terminalpane",
                 "disconnect", "goforward", "goback", "goup")
         order = [tools[key] for key in keys]
         wanted = [tools[key] for key in keys if key in tools and key not in self._removed_tools and (self._dual_tools_visible or tools[key] not in dual_only) and (key != "gitbranch" or self.git_branch)

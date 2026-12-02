@@ -63,6 +63,16 @@ Gestor de archivos **multipanel, con terminales integradas y git**, para **Linux
 
 ![La terminal general conectada por SSH a un servidor, bajo dos paneles del equipo](docs/capturas/es/ssh.png)
 
+### Compartir una carpeta en la red
+
+- Una carpeta del equipo se puede compartir con el móvil u otro equipo de casa por SFTP o FTP, mientras el programa está abierto: clic derecho en el panel o en una carpeta → «Compartir esta carpeta en la red…», el botón de la barra del panel o Archivo → Compartir esta carpeta en la red…
+- Se elige el protocolo, el puerto (2222 para SFTP, 2121 para FTP, o el siguiente libre) y el usuario; la contraseña se genera al azar. De serie es de solo lectura, y cada vez empieza así: permitir subir, cambiar y borrar hay que marcarlo. En FTP se puede permitir además entrar sin contraseña (anónimo), siempre solo para ver y descargar aunque se haya permitido escribir (eso vale solo para quien entra con la contraseña), y se avisa de que FTP no cifra
+- Solo se ve esa carpeta: lo que esté fuera no existe, tampoco a través de un enlace. Solo se admiten conexiones de la red local (y de una VPN como Tailscale). Tras cinco contraseñas erróneas, esa dirección queda bloqueada cinco minutos. Por SFTP no hay terminal ni se ejecutan órdenes
+- Perfiles para compartir: guardan protocolo, puerto, usuario, contraseña (en el llavero del sistema), si se puede escribir y si se permite anónimo. Se crean en Preferencias → Compartir en la red o con «Guardar como perfil» en el diálogo. Con perfiles, «Compartir esta carpeta en la red…» es un submenú con ellos (los que dejan escribir lo dicen): se comparte con un clic, sin preguntar nada, y el móvil puede guardar los datos porque no cambian. `Set SHARE="nombre del perfil"` hace lo mismo desde un botón. Se exportan con la configuración, sin sus contraseñas
+- El panel lateral Carpetas compartidas (Ver → Carpetas compartidas, Herramientas → Carpetas compartidas o el indicador de arriba; se abre solo al compartir y se cierra solo al dejar de compartir la última carpeta; en Preferencias → Compartir en la red se elige si va en un panel lateral o en una ventana aparte) muestra las direcciones para conectarse: primero la del nombre del equipo (`equipo.local`), que sigue valiendo aunque cambie la IP, así que es la que conviene guardar en el móvil; luego una por red (wifi, cable, VPN; sin las de máquinas virtuales ni contenedores). En Linux, el nombre lo anuncia Avahi: si no está, se dice cómo instalarlo. Algunas apps de móvil no saben buscar nombres `.local`; con ellas, la IP. Muestra también el usuario, la contraseña, la huella del servidor SFTP, quién está conectado y qué está descargando o subiendo, y lo que ha pasado. Desde ahí se copia la dirección o la contraseña, se desconecta a alguien o se deja de compartir. Si en Linux hay un cortafuegos activo (ufw o firewalld), se muestra la orden para abrir el puerto; el programa no la ejecuta
+- Mientras se comparte, arriba a la derecha, junto a las sesiones, se ve «Compartiendo 1 carpeta» y cuántos hay conectados, con el icono en verde; al pulsarlo se abre Carpetas compartidas. La pestaña de una carpeta compartida lleva también el icono de compartir, en verde, como el foquito de las conexiones. Al salir se deja de compartir, y si hay alguien conectado se pide confirmarlo
+- La clave del servidor SFTP se crea la primera vez y se guarda en la configuración, así que su huella no cambia de una vez a otra
+
 ## Estilos: una disposición para cada tarea
 
 Un estilo es una forma de colocar la ventana: paneles, árboles de carpetas, visor, metadatos, vista y terminales. Se cambia de uno a otro con un clic en la barra de estilos.
@@ -112,6 +122,8 @@ Primera versión estable. Desarrollado para uso personal. Lo que cambia en cada 
 - Barras que se pueden mover: se arrastran por su asa a otra fila, a otro borde o junto a otra barra, y la posición se recuerda. También se pueden bloquear
 - Tarjeta al dejar el ratón sobre un archivo: miniatura, dimensiones, duración, códecs, etiquetas y portada
 - Doble clic en la barra de pestañas para abrir una nueva
+- «Duplicar pestaña» (clic derecho en la pestaña) abre la copia justo a la derecha de la original; se puede desactivar en Preferencias → Pestañas, y entonces va al final
+- La `x` de cada pestaña se pone roja al pasar el ratón
 - Al dejar el ratón sobre una pestaña se ve su ruta y una miniatura de cómo está su panel (se desactiva en Preferencias → Pestañas → Opciones)
 - Se selecciona pulsando el nombre; pulsar fuera quita la selección. Para volver a la fila completa: `Set FULLROWSELECT=Toggle` o el menú Ver
 - Abrir con un clic, opcional (Preferencias → General): un clic abre el archivo o la carpeta, y al pasar el ratón su icono se convierte en un + que lo añade a la selección (− lo quita); en las miniaturas, el + va en su esquina. Ctrl, Mayús y el rectángulo de selección siguen funcionando igual. Con el visor o los metadatos abiertos, muestran el archivo bajo el ratón, salvo vídeos y audio, que empezarían a sonar; al salir vuelven a lo seleccionado
@@ -235,6 +247,7 @@ Set VIEW=Details|List|SmallIcons|LargeIcons|Tiles|Thumbnails|FilmStrip  VIEW=Cyc
 Set SORTBY=name|size|type|modified|attr|sortlist  SORTREVERSE=On|Off  FRIENDLYDATES=off|today|normal
 Set FLATVIEW=Toggle  HIDDEN=Toggle  TREE=Toggle  PANETREE=Toggle  TERMINALPANE=On|Off  PANEFRAMES=Toggle  VIEWPANE=Toggle  METAPANE=Toggle  TERMINAL=Toggle  GENERALTERMINAL=Toggle  CMDLINE=Toggle  FILTER=Show
 Set SFTP=Menu|Off|"nombre del perfil"
+Set SHARE=Folder|Selected|Off|List|Toggle|"nombre del perfil"
 Set NAVLOCK=Toggle  CHECKBOXMODE=Toggle  EXPANDABLEFOLDERS=Toggle  GRIDLINESH=Toggle  STATUSBAR=Toggle  STATE=Source|Dest
 Set DELRECYCLEBIN=Toggle  DELRECYCLECONFIRM=Toggle  UTILITY=Find|Sync|Dupe|Jobs|Log|Off[,Toggle]
 Set LOCKBARS=Toggle  HOVERINFO=Toggle

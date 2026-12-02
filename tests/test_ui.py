@@ -3461,6 +3461,30 @@ def test_new_tab_goes_next_to_active(window, tmp_path):
     assert group.indexOf(view) == 1 and group.currentIndex() == 1
 
 
+def test_a_duplicated_tab_goes_next_to_the_original(window, tmp_path):
+    group = window.groups[0]
+    open_folders(group, tmp_path, 3)
+    original = group.widget(1)
+    group.setCurrentIndex(3)  # la activa es otra: la copia va junto a la que se duplica, no junto a la activa
+    duplicate = next(action for action in group.tab_menu(1).actions() if action.text() == "Duplicar pestaña")
+    duplicate.trigger()
+    copy = group.currentWidget()
+    assert group.indexOf(copy) == 2 and copy is not original and copy.path == original.path
+    group = set_tabs(window, duplicate_next_to_original=False)
+    next(action for action in group.tab_menu(1).actions() if action.text() == "Duplicar pestaña").trigger()
+    assert group.currentIndex() == group.count() - 1  # sin la opción, al final, como las demás
+
+
+def test_duplicating_from_the_new_tab_button(window, tmp_path):
+    group = window.groups[0]
+    open_folders(group, tmp_path, 2)
+    group.setCurrentIndex(0)
+    group = set_tabs(window, new_button_action="duplicate")
+    original = group.currentWidget()
+    group.add_button.click()
+    assert group.indexOf(group.currentWidget()) == group.indexOf(original) + 1
+
+
 @pytest.mark.parametrize("action", ["home", "default", "location"])
 def test_new_tab_folder_options(window, tmp_path, action, monkeypatch):
     target = tmp_path / "elegida"
@@ -3830,7 +3854,7 @@ def test_preferences_pages_roundtrip(app):
                               "same_size": True, "same_size_mode": "fixed", "fixed_size": 77, "selected_click": "previous",
                               "drag_delay_ms": 300, "vertical_auto_width": True, "show_index": True, "shrink": True}}
     dialog = PreferencesDialog(config)
-    assert dialog.pages.count() == 21  # con la de SFTP, General en cinco y la de otros programas
+    assert dialog.pages.count() == 22  # con la de SFTP, la de compartir, General en cinco y la de otros programas
     dialog.apply_to(config)
     assert config["folder_tabs"] == {**tab_settings.DEFAULTS, **config["folder_tabs"]}
     saved = config["folder_tabs"]
@@ -7775,3 +7799,18 @@ def test_the_tab_preview_can_be_turned_off(window, tree):
     bar.settings = dict(bar.settings, tab_preview=False)
     tip = _tab_tip(bar, 1)
     assert tip.isVisible() and tip.picture.isHidden() and tip.text.text() == str(right)
+
+
+def test_tab_close_buttons_turn_red_on_hover(window):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from directory_commander_tux_tux.ui.icons import themed
+    from directory_commander_tux_tux.ui.main_window import CLOSE_HOVER_RED, TabCloseButton
+    group = window.groups[0]
+    group.add_tab(group.current.path)
+    button = group.tabBar().tabButton(0, group.tabBar().ButtonPosition.RightSide)
+    assert isinstance(button, TabCloseButton) and CLOSE_HOVER_RED in button.styleSheet()
+    QApplication.sendEvent(button, QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4)))
+    assert button.icon().cacheKey() == themed("close", "#ffffff").cacheKey()
+    QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+    assert button.icon().cacheKey() == themed("close").cacheKey()

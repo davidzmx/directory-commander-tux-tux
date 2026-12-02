@@ -17,10 +17,10 @@ DEFAULT_LAYOUTS: dict[str, list[str]] = {
              N_("Nueva carpeta"), N_("Nuevo archivo de texto"), N_("Nuevo ZIP vacío"), SEPARATOR,
              N_("Ver"), THUMBNAIL_SIZE, N_("Ordenar por"), N_("Vista plana"), N_("Mostrar ocultos"), SEPARATOR,
              N_("Seleccionar todo"), N_("Actualizar"), N_("Calcular tamaños de carpetas"), N_("Uso del disco…"), SEPARATOR,
-             N_("Abrir en una pestaña nueva"), N_("Dividir panel - Horizontal"), N_("Dividir panel - Vertical"), N_("Cerrar este panel"), N_("Solo la terminal en este panel"), N_("Panel remoto (SFTP/FTP)…"), N_("Desconectar del servidor"), N_("Abrir terminal aquí"), N_("Añadir a favoritos"), N_("Copiar la ruta de esta carpeta"), SEPARATOR,
+             N_("Abrir en una pestaña nueva"), N_("Dividir panel - Horizontal"), N_("Dividir panel - Vertical"), N_("Cerrar este panel"), N_("Solo la terminal en este panel"), N_("Panel remoto (SFTP/FTP)…"), N_("Desconectar del servidor"), N_("Compartir esta carpeta en la red…"), N_("Dejar de compartir esta carpeta"), N_("Abrir terminal aquí"), N_("Añadir a favoritos"), N_("Copiar la ruta de esta carpeta"), SEPARATOR,
              SHELL_ITEMS, SEPARATOR,
              N_("Propiedades de esta carpeta")],
-    FILE: [N_("Abrir"), OPEN_WITH, N_("Editar Markdown"), N_("Ver JSON"), BROWSE_ARCHIVE, N_("Abrir en una pestaña nueva"), N_("Añadir a favoritos"), N_("Ver imágenes"), THUMBNAIL_SIZE, SEPARATOR,
+    FILE: [N_("Abrir"), OPEN_WITH, N_("Editar Markdown"), N_("Ver JSON"), BROWSE_ARCHIVE, N_("Abrir en una pestaña nueva"), N_("Añadir a favoritos"), N_("Compartir esta carpeta en la red…"), N_("Ver imágenes"), THUMBNAIL_SIZE, SEPARATOR,
            N_("Copiar"), N_("Copiar rutas como texto"), N_("Cortar"), SEPARATOR,
            N_("Copiar a destino"), N_("Mover a destino"), N_("Duplicar aquí"), SEPARATOR,
            N_("Renombrar"), N_("Enviar a la papelera"), N_("Eliminar definitivamente"), SEPARATOR,
@@ -63,7 +63,7 @@ def _strings(value) -> list[str]:
 
 
 # Opciones que cambiaron de nombre: lo guardado con el anterior sigue en su sitio, y oculta si lo estaba.
-_RENAMED = {"Panel remoto (SFTP)…": "Panel remoto (SFTP/FTP)…"}
+_RENAMED = {"Panel remoto (SFTP)…": "Panel remoto (SFTP/FTP)…", "Compartir en la red…": "Compartir esta carpeta en la red…"}
 
 
 def _renamed(keys: list[str]) -> list[str]:

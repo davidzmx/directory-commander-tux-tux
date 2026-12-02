@@ -27,6 +27,7 @@ from .hover_card import HOVER_PREVIEW_SIZES
 from .preference_pages import PreferencePages
 from .sessions_page import SessionsPage
 from .sftp import SftpPage
+from .share import ShareProfilesPage
 from .system_pages import ComparePage, FileManagerPage, GitPage
 from .tab_settings_pages import TabSettingsPages
 
@@ -523,6 +524,8 @@ class PreferencesDialog(QDialog):
         self.pages.addTab(self.sessions_page, tr("Sesiones"))
         self.sftp_page = SftpPage(config)
         self.pages.addTab(self.sftp_page, tr("SSH/SFTP/FTP"))
+        self.share_page = ShareProfilesPage(config)
+        self.pages.addTab(self.share_page, tr("Compartir en la red"))
         self.git_page = GitPage(config)
         self.git_page.barRequested.connect(lambda: self.show_bars(bar_buttons.GIT))
         self.pages.addTab(self.git_page, tr("Integración con Git"))
@@ -570,6 +573,9 @@ class PreferencesDialog(QDialog):
 
     def show_sftp(self) -> None:
         self.pages.setCurrentWidget(self.sftp_page)
+
+    def show_share_profiles(self) -> None:
+        self.pages.setCurrentWidget(self.share_page)
 
     def _page_changed(self, _index: int) -> None:
         if self.pages.currentWidget() is self.menus.shell_page:
@@ -746,6 +752,7 @@ class PreferencesDialog(QDialog):
         self.compare_page.apply_to(config)
         self.git_page.apply_to(config)
         self.sftp_page.apply_to(config)
+        self.share_page.apply_to(config)
         self.file_manager_page.apply_to(config)
         config["unfold_archives"] = self.unfold_archives.isChecked()
         config["path_folder_menus"] = self.path_folder_menus.isChecked()

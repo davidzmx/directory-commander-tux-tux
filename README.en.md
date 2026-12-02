@@ -63,6 +63,16 @@ A **multi-pane file manager with built-in terminals and git**, for **Linux (KDE 
 
 ![The general terminal connected over SSH to a server, below two local panes](docs/capturas/en/ssh.png)
 
+### Sharing a folder on the network
+
+- A folder on this computer can be shared with your phone or another computer at home over SFTP or FTP, while the program is open: right-click the pane or a folder → «Share this folder on the network…», the button on the pane bar or File → Share this folder on the network…
+- You choose the protocol, the port (2222 for SFTP, 2121 for FTP, or the next free one) and the user; the password is generated at random. By default it is read-only, and it starts that way every time: allowing uploads, changes and deletions has to be ticked. Over FTP you can also allow signing in without a password (anonymous), always only to view and download even if writing was allowed (that applies only to whoever signs in with the password), and it warns that FTP is not encrypted
+- Only that folder is visible: nothing outside it exists, not even through a link. Only connections from the local network (and from a VPN such as Tailscale) are accepted. After five wrong passwords, that address is blocked for five minutes. Over SFTP there is no terminal and no commands are run
+- Sharing profiles: they store protocol, port, user, password (in the system keyring), whether writing is allowed and whether anonymous access is allowed. They are created in Preferences → Share on the network or with «Save as profile» in the dialog. With profiles, «Share this folder on the network…» is a submenu with them (those that allow writing say so): a folder is shared with one click, without asking anything, and your phone can save the details because they do not change. `Set SHARE="profile name"` does the same from a button. They are exported with the settings, without their passwords
+- The Shared folders side panel (View → Shared folders, Tools → Shared folders or the indicator at the top; it opens by itself when sharing and closes by itself when the last folder stops being shared; Preferences → Share on the network chooses whether it is a side panel or a separate window) shows the addresses to connect to: first the one with the computer's name (`computer.local`), which keeps working even if the IP changes, so it is the one to save on your phone; then one per network (Wi-Fi, cable, VPN; without those of virtual machines or containers). On Linux the name is announced by Avahi: if it is missing, it says how to install it. Some phone apps cannot look up `.local` names; with them, use the IP. It also shows the user, the password, the SFTP server's fingerprint, who is connected and what they are downloading or uploading, and what has happened. From there you copy the address or the password, disconnect someone or stop sharing. If a firewall is active on Linux (ufw or firewalld), the command to open the port is shown; the program does not run it
+- While sharing, the top right corner, next to the sessions, shows «Sharing 1 folder» and how many are connected, with the icon in green; clicking it opens Shared folders. The tab of a shared folder also carries the share icon, in green, like the light of connections. Quitting stops sharing, and if someone is connected you are asked to confirm
+- The SFTP server's key is created the first time and kept in the settings, so its fingerprint does not change from one time to the next
+
 ## Styles: one layout for each task
 
 A style is a way of arranging the window: panes, folder trees, viewer, metadata, view and terminals. You switch between them with one click on the styles bar.
@@ -111,6 +121,8 @@ First stable version. Developed for personal use. What changes in each version i
 - Movable bars: drag them by their handle to another row, another edge or next to another bar, and the position is remembered. They can also be locked
 - Card when resting the mouse on a file: thumbnail, dimensions, duration, codecs, tags and cover
 - Double-click the tab bar to open a new tab
+- «Duplicate tab» (right-click the tab) opens the copy right next to the original; this can be turned off in Preferences → Tabs, and then it goes at the end
+- Each tab's `x` turns red when the mouse is over it
 - Hovering over a tab shows its path and a thumbnail of how its pane looks (turned off in Preferences → Tabs → Options)
 - Select by clicking the name; clicking elsewhere clears the selection. To go back to full-row selection: `Set FULLROWSELECT=Toggle` or the View menu
 - On Windows, the path starts at «This PC», which shows drives grouped by type (SSD, HDD, other, removable, optical and network), with capacity, free space, usage bar and file system
@@ -236,6 +248,7 @@ Set VIEW=Details|List|SmallIcons|LargeIcons|Tiles|Thumbnails|FilmStrip  VIEW=Cyc
 Set SORTBY=name|size|type|modified|attr|sortlist  SORTREVERSE=On|Off  FRIENDLYDATES=off|today|normal
 Set FLATVIEW=Toggle  HIDDEN=Toggle  TREE=Toggle  PANETREE=Toggle  TERMINALPANE=On|Off  PANEFRAMES=Toggle  VIEWPANE=Toggle  METAPANE=Toggle  TERMINAL=Toggle  GENERALTERMINAL=Toggle  CMDLINE=Toggle  FILTER=Show
 Set SFTP=Menu|Off|"profile name"
+Set SHARE=Folder|Selected|Off|List|Toggle|"profile name"
 Set NAVLOCK=Toggle  CHECKBOXMODE=Toggle  EXPANDABLEFOLDERS=Toggle  GRIDLINESH=Toggle  STATUSBAR=Toggle  STATE=Source|Dest
 Set DELRECYCLEBIN=Toggle  DELRECYCLECONFIRM=Toggle  UTILITY=Find|Sync|Dupe|Jobs|Log|Off[,Toggle]
 Set LOCKBARS=Toggle  HOVERINFO=Toggle

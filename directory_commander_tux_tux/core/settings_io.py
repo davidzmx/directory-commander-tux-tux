@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import bar_buttons, favorites as favorites_tree, folder_formats, frequent, pane_colors, remote
+from . import bar_buttons, favorites as favorites_tree, folder_formats, frequent, pane_colors, remote, share_server
 from .config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, VIDEO_THUMBNAILS
 from .i18n import N_, tr
 
@@ -31,8 +31,8 @@ SETTINGS_TYPES: dict[str, type] = {
     "viewer_autoplay": bool, "viewer_repeat": bool, "video_window_repeat": bool, "bar_buttons": dict, "bar_order": dict, "viewer_muted": bool, "viewer_volume": int, "viewer_above_metadata": bool, "viewer_button_text": bool, "viewer_window_mode": str, "viewer_default_width": int, "viewer_default_height": int, "viewer_geometry": str, "viewer_ai_prompt_open": bool, "metadata_raw_view": bool, "metadata_raw_wrap": bool, "folder_tabs": dict, "open_images": str, "open_archives": str, "open_videos": str, "open_markdown": str, "open_json": str, "tree_level_colors": bool, "shell_menu_items": bool, "context_menus": dict,
     "show_hidden": bool, "favorites": list, "favorites_autosort": bool, "recent_list": dict, "history_size": int, "smart_favorites": dict, "rename_presets": dict, "rename_selects_stem": bool, "resort_on_change": bool, "toolbar": list, "styles": list, "style": str,
     "layouts": dict, "tabgroups": dict, "general_terminal_full_width": bool, "pane_color_scheme": str, "pane_color_customs": list, "pane_path_pale_light": bool, "pane_path_pale_dark": bool, "pane_frames_on": bool, "pane_frames": str, "pane_frames_after": int, "pane_frame_width": int, "pane_frame_active_width": int, "pane_frame_dim_on": bool, "pane_frame_dim": int, "pane_frame_colors": list, "unfold_archives": bool, "path_folder_menus": bool, "find_templates": dict, "saved_sessions": list, "restore_session": bool, "find_panel_place": str, "find_window_columns": int, "git_enabled": bool, "git_show_branch": bool, "git_show_user": bool, "git_pane_branch": bool, "git_run_commands": bool,
-    # Los perfiles SSH/SFTP sí viajan: sin sus contraseñas, que están en el llavero del sistema.
-    "ssh_profiles": list, "sftp_open_files": bool, "sftp_upload": str, "sftp_preview": bool, "sftp_preview_mb": int,
+    # Los perfiles SSH/SFTP y los de compartir sí viajan: sin sus contraseñas, que están en el llavero del sistema.
+    "ssh_profiles": list, "sftp_open_files": bool, "sftp_upload": str, "sftp_preview": bool, "sftp_preview_mb": int, "share_profiles": list, "share_view": str,
 }
 
 SSH = "ssh"
@@ -73,8 +73,8 @@ GROUPS: tuple[Group, ...] = (
     Group("rename", N_("Renombrar"), N_("Los preajustes del renombrado múltiple"), ("rename_presets",)),
     Group("git", N_("Integración con Git"), N_("Si se activa y qué se muestra: rama, usuario, rama en cada panel y marcas en la lista"),
           ("git_enabled", "git_show_branch", "git_show_user", "git_pane_branch", "git_marks", "git_run_commands")),
-    Group(SSH, N_("SSH/SFTP/FTP"), N_("Los perfiles, abrir y editar archivos del servidor y la vista previa"),
-          ("ssh_profiles", "sftp_open_files", "sftp_upload", "sftp_preview", "sftp_preview_mb")),
+    Group(SSH, N_("SSH/SFTP/FTP"), N_("Los perfiles de conexión y para compartir, abrir y editar archivos del servidor y la vista previa"),
+          ("ssh_profiles", "sftp_open_files", "sftp_upload", "sftp_preview", "sftp_preview_mb", "share_profiles", "share_view")),
 )
 _GROUP_OF = {key: group.key for group in GROUPS for key in group.keys}
 assert set(_GROUP_OF) == set(SETTINGS_TYPES), "cada ajuste que viaja tiene que estar en un grupo"
@@ -260,6 +260,10 @@ def _sanitize(key: str, value):
         return pane_colors.clean_customs(value)
     if key == "ssh_profiles":
         return remote.clean_profiles(value)
+    if key == "share_profiles":
+        return [profile.to_dict() for profile in share_server.profiles_from(value)]
+    if key == "share_view":
+        return value if value in ("panel", "window") else None
     if key == "list_column_chars":
         return max(0, min(500, value))
     if key == "thumbnail_size":

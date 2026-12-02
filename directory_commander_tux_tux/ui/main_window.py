@@ -12,13 +12,13 @@ from dataclasses import replace
 from PySide6.QtCore import QByteArray, QEvent, QFile, QMimeDatabase, QPoint, QProcess, QSize, QStandardPaths, QStorageInfo, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QIcon, QImageReader, QKeySequence
 from PySide6.QtWidgets import QProxyStyle, QStyle
-from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox,
                                QSizePolicy, QSplitter,
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
-from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, shells, styles, tab_settings, windows_shell
+from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, styles, tab_settings, windows_shell
 from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
@@ -40,7 +40,7 @@ from .shell_menu import LAST_GROUP, add_section, add_shell_items, menu_text, sel
 from .drag_drop import accept_drop
 from .replace_dialog import ReplaceDialog
 from . import sftp, udisks
-from .connection_led import BLINK_MS, ConnectionLed
+from .connection_led import BLINK_MS, DIM_GREEN as LED_DIM_GREEN, GREEN as LED_GREEN, ConnectionLed
 from .open_external import has_default_app, open_externally
 from .tab_bar import ADD_BUTTON_WIDTH, PaneTabBar, folders_in
 from .folder_tree import PATH_ROLE, FolderTree
@@ -48,6 +48,9 @@ from .icons import app_icon, themed
 from .image_viewer import ImageViewer
 from .model import IMAGE_EXTENSIONS, folder_icon
 from .multimedia import unavailable_reason
+from .share import DEFAULTS_KEY as SHARE_DEFAULTS_KEY, ShareDialog, ShareManager, SharesPanel, SharesWindow, profile_label, profile_password, store_profile_password
+from .share import in_window as shares_in_window
+from .share import profiles as share_profiles
 from .preview import MetadataPanel, PreviewPane
 from .pane_frame import FramedSplitter
 from .terminal import GENERAL_TOGGLE_SHORTCUT, TOGGLE_SHORTCUT, ShellBox, TerminalView
@@ -66,6 +69,7 @@ MENU_ITEMS = [
     (N_("&Archivo"), N_("Nuevo archivo"), "newfile", "Shift+F7", "CreateFile", True),
     (N_("&Archivo"), N_("Abrir terminal aquí"), "terminal", "Ctrl+Alt+T", "CLI DOSPROMPT", True),
     (N_("&Archivo"), N_("Panel remoto (SFTP/FTP)…"), "remote", None, "Set SFTP=Menu", False),
+    (N_("&Archivo"), N_("Compartir esta carpeta en la red…"), "share", None, "Set SHARE=Folder", False),
     (N_("&Archivo"), None, None, None, None, False),
     (N_("&Archivo"), N_("Comprimir en ZIP…"), "addtozip", None, "Archive", True),
     (N_("&Archivo"), N_("Extraer en destino"), "extract", None, "Extract", True),
@@ -112,6 +116,7 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Árbol del panel"), "treepane", None, "Set PANETREE=Toggle", False),
     (N_("&Ver"), N_("Visor"), "viewerpane", "F3", "Set VIEWPANE=Toggle", False),
     (N_("&Ver"), N_("Metadatos"), "metapane", "Ctrl+Shift+M", "Set METAPANE=Toggle", False),
+    (N_("&Ver"), N_("Carpetas compartidas"), "share", None, "Set SHARE=Toggle", False),
     (N_("&Ver"), N_("Terminal del panel"), "terminalpane", TOGGLE_SHORTCUT, "Set TERMINAL=Toggle", False),
     (N_("&Ver"), N_("Solo la terminal en este panel"), "terminalonly", None, "Set TERMINALPANE=On", False),
     (N_("&Ver"), N_("Terminal general"), "terminalgeneral", GENERAL_TOGGLE_SHORTCUT, "Set GENERALTERMINAL=Toggle", False),
@@ -182,6 +187,7 @@ MENU_ITEMS = [
     (N_("&Herramientas"), None, None, None, None, False),
     (N_("&Herramientas"), N_("Bloc de notas rápido"), "newtextfile", "Ctrl+Shift+N", "Set NOTES=Toggle", False),
     (N_("&Herramientas"), None, None, None, None, False),
+    (N_("&Herramientas"), N_("Carpetas compartidas"), "share", None, "Set SHARE=List", False),
     (N_("&Herramientas"), N_("Trabajos"), "jobs", None, "Set UTILITY=Jobs", False),
     (N_("&Herramientas"), N_("Registro"), "logs", "Ctrl+U", "Set UTILITY=Log", False),
     (N_("Ay&uda"), N_("Acerca de Directory Commander Tux Tux"), "about", None, "Help ABOUT", False),
@@ -197,6 +203,7 @@ COMPARE_STATE_DELAY_MS = 60
 SHELL_BOX_MAX_WIDTH = 150
 PANE_TREE_WIDTH = 260
 TERMINAL_MIN_HEIGHT = 160
+CLOSE_HOVER_RED = "#d9363e"  # la `x` de las pestañas al pasar el ratón
 SSH_CHOICE = "ssh:"  # en la lista de intérpretes de una terminal, un perfil SSH: la terminal se abre en ese servidor
 GENERAL_TERMINAL = styles.MAX_PANES  # las terminales son la de cada panel y, detrás, la general
 BAR_OVERFLOW_WIDTH = 26
@@ -281,6 +288,23 @@ def _bar_style() -> QProxyStyle:
     return style
 
 
+class TabCloseButton(QToolButton):
+    """La `x` de una pestaña: en rojo, con la cruz en blanco, al pasar el ratón, para que se vea qué se va a cerrar."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("tabClose")
+        self.setStyleSheet(f"QToolButton#tabClose:hover {{ background: {CLOSE_HOVER_RED}; border: none; border-radius: 3px; }}")
+
+    def enterEvent(self, event) -> None:
+        self.setIcon(themed("close", "#ffffff"))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.setIcon(themed("close"))
+        super().leaveEvent(event)
+
+
 class PaneGroup(QTabWidget):
     """Un lado de la ventana, con sus pestañas y el botón para abrir otra."""
 
@@ -341,7 +365,7 @@ class PaneGroup(QTabWidget):
         if not _location_exists(target):
             self.window_.statusBar().showMessage(tr("No existe la carpeta {target}", target=target), 5000)
             target = home
-        view = self.add_tab(target)
+        view = self.add_tab(target, after=source if action == "duplicate" else None)
         if action == "duplicate" and source is not None:
             view.copy_view_settings(source)
         return view
@@ -393,10 +417,13 @@ class PaneGroup(QTabWidget):
     def views(self) -> list[FileView]:
         return [self.widget(i) for i in range(self.count())]
 
-    def add_tab(self, path: str, activate: bool = True) -> FileView:
+    def add_tab(self, path: str, activate: bool = True, after: FileView | None = None) -> FileView:
+        """`after`: la pestaña que se duplica; según las preferencias, la nueva va justo a su derecha."""
         view = self.window_.create_view()
         title = _tab_title(path, self.settings["show_drive"])
-        if activate and self.settings["open_next_to_active"] and self.count():
+        if after is not None and self.settings["duplicate_next_to_original"] and self.indexOf(after) >= 0:
+            index = self.insertTab(self.indexOf(after) + 1, view, themed("folder"), title)
+        elif activate and self.settings["open_next_to_active"] and self.count():
             index = self.insertTab(self.currentIndex() + 1, view, themed("folder"), title)
         else:
             index = self.addTab(view, themed("folder"), title)
@@ -409,7 +436,7 @@ class PaneGroup(QTabWidget):
 
     def _add_close_button(self, index: int) -> None:
         small = self.settings["small_close"]
-        close = QToolButton()
+        close = TabCloseButton()
         close.setAutoRaise(True)
         close.setIcon(themed("close"))
         close.setIconSize(QSize(8, 8) if small else QSize(10, 10))
@@ -449,16 +476,22 @@ class PaneGroup(QTabWidget):
     def _tab_icon(self, view: FileView):
         if remote.is_remote(view.path):
             return themed("remote")  # aunque no se muestren iconos: es lo que avisa de que no es del equipo
+        if self.window_.shares.share_for(view.path) is not None:  # también, y parpadeando como el foquito de las conexiones: se ve desde la red
+            return themed("share", LED_GREEN if self.window_._led_lit else LED_DIM_GREEN)
         if not self.settings["show_icons"]:
             return QIcon()
         return themed("search" if is_results(view.path) else "gomycomputer" if view.path == COMPUTER_PATH else "folder")
 
     def update_leds(self, lit: bool) -> None:
-        """El foquito de las pestañas conectadas a un servidor. Sin conexión viva no hay foquito: Qt reserva el sitio de un botón aunque esté oculto."""
+        """El foquito de las pestañas conectadas a un servidor. Sin conexión viva no hay foquito: Qt reserva el sitio de un botón aunque esté oculto.
+        El icono de las carpetas compartidas parpadea al mismo ritmo."""
         bar = self.tabBar()
         side = bar.ButtonPosition.LeftSide
+        sharing = bool(self.window_.shares.shares)
         for index in range(self.count()):
             path = self.widget(index).path
+            if sharing and self.window_.shares.share_for(path) is not None:
+                self.setTabIcon(index, themed("share", LED_GREEN if lit else LED_DIM_GREEN))
             server = remote.server_of(path) if remote.is_remote(path) else ""
             led = bar.tabButton(index, side)
             if not isinstance(led, ConnectionLed):
@@ -581,7 +614,7 @@ class PaneGroup(QTabWidget):
             self._add_customize_tabs(menu)
             return menu
         view = self.widget(index)
-        menu.addAction(tr("Duplicar pestaña"), lambda: self.add_tab(view.path).copy_view_settings(view))
+        menu.addAction(tr("Duplicar pestaña"), lambda: self.add_tab(view.path, after=view).copy_view_settings(view))
         menu.addAction(tr("Renombrar pestaña…"), lambda: self.rename_tab(self.indexOf(view)))
         menu.addSeparator()
         menu.addAction(themed("close"), tr("Cerrar pestaña"), lambda: self.close_tab(self.indexOf(view)))
@@ -719,6 +752,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.remote_files = sftp.RemoteFiles(self)
         self.remote_files.changed.connect(self._remote_copy_changed)
         self._remote_connector = sftp.RemoteConnector(self, self._report)
+        self.shares = ShareManager(self._report, self.config.directory, self)
+        self.shares.changed.connect(self._shares_changed)
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._viewers: list[ImageViewer] = []
@@ -1188,6 +1223,12 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.meta_dock = self._dock(tr("Metadatos"), "metadata", self.metadata, Qt.DockWidgetArea.RightDockWidgetArea)
         self.meta_dock.visibilityChanged.connect(lambda _v: (self._update_preview(), self._update_menu_checks()))
         self.meta_dock.hide()
+        self.shares_panel = SharesPanel(self.shares)
+        self.shares_dock = self._dock(tr("Carpetas compartidas"), "shares", self.shares_panel, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.shares_dock.visibilityChanged.connect(lambda _v: self._update_menu_checks())
+        self.shares_dock.hide()
+        self.shares_window: SharesWindow | None = None  # la otra forma de verlas, según las preferencias
+        self._had_shares = False
 
         self.preview.autoplay_allowed = lambda: not self._video_viewer_open()
         self.preview.customize_controls = lambda: self.customize_bars(bar_buttons.PLAYER_CONTROLS)
@@ -1750,6 +1791,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set DUAL=Horizontal": lambda: self.dual == "Horizontal",
             "Set TREE=Toggle": lambda: (any(not panel.isHidden() for panel in self.tree_panels) if self.double_tree else not self.tree_dock.isHidden()),
             "Set VIEWPANE=Toggle": lambda: not self.viewer_dock.isHidden(),
+            "Set SHARE=Toggle": lambda: self._shares_shown(),
             "Set METAPANE=Toggle": lambda: not self.meta_dock.isHidden(),
             "Set FLATVIEW=Toggle": lambda: self.source.flat,
             "Set HIDDEN=Toggle": lambda: bool(self.config.get("show_hidden", False)),
@@ -1860,6 +1902,13 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.manage_sessions_button.setIcon(themed("prefs"))
         self.manage_sessions_button.setToolTip(tr("Administrar las sesiones guardadas"))
         self.manage_sessions_button.clicked.connect(lambda: self.open_preferences(sessions_page=True))
+        # Se ve mientras se comparte alguna carpeta, aunque la ventana de las compartidas esté cerrada: lleva a ella.
+        self.share_indicator = QToolButton()
+        self.share_indicator.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.share_indicator.setAutoRaise(True)
+        self.share_indicator.clicked.connect(lambda: self.show_shares())
+        self.share_indicator.hide()
+        row.addWidget(self.share_indicator)
         row.addWidget(self.session_box)
         row.addWidget(self.save_session_button)
         row.addWidget(self.new_session_button)
@@ -3976,6 +4025,161 @@ class MainWindow(ExtraCommands, QMainWindow):
                 raise ValueError(tr("No hay ningún perfil de conexión llamado «{name}»", name=key))
             self.connect_remote(profile, self.source)
 
+    def _set_share(self, value: str) -> None:
+        """Folder, compartir la carpeta del panel activo; Selected, la carpeta seleccionada; el nombre de un perfil, compartir la del panel
+        activo con ese perfil; Off, dejar de compartir la del panel activo; List, mostrar el panel de las carpetas compartidas; Toggle,
+        mostrarlo u ocultarlo."""
+        key = value.strip().lower()
+        if key == "list":
+            self.show_shares()
+        elif key == "toggle":
+            if self._shares_shown():
+                self._hide_shares()
+            else:
+                self.show_shares()
+        elif key == "off":
+            share = self.shares.share_for(self.source.path)
+            if share is not None and (not share.clients() or self._confirm(tr("Hay alguien conectado. ¿Dejar de compartir igualmente?"))):
+                self.shares.stop(share)
+        elif key in ("folder", "selected"):
+            folder = self.source.path
+            if key == "selected":
+                folders = [entry.path for entry in self.source.selected_entries() if entry.is_dir]
+                folder = folders[0] if len(folders) == 1 else folder
+            self.share_folder(folder)
+        else:
+            profile = share_server.find_profile(self.config.get(share_server.PROFILES_KEY), value)
+            if profile is None:
+                raise ValueError(tr("No hay ningún perfil para compartir llamado «{name}»", name=value.strip()))
+            self.share_folder(self.source.path, profile)
+
+    def share_folder(self, folder: str, profile: share_server.ShareProfile | None = None) -> None:
+        """Con un perfil que tiene contraseña, se comparte sin preguntar; si no, con el diálogo (ya relleno con el perfil, si lo hay)."""
+        if not self._shareable(folder):
+            raise ValueError(tr("Solo se pueden compartir carpetas de este equipo"))
+        existing = next((share for share in self.shares.shares if os.path.realpath(folder) == share.root), None)
+        if existing is not None:
+            self.show_shares(existing)
+            return
+        taken = [port for share in self.shares.shares for port in range(share.settings.port, share.settings.port + share_server.PASSIVE_PORTS + 1)]
+        password = profile_password(profile) if profile is not None else None
+        if profile is not None and password and profile.port not in taken:
+            settings = profile.settings(folder, password)
+        else:
+            saved = share_profiles(self.config)
+            dialog = ShareDialog(folder, self.config.get(SHARE_DEFAULTS_KEY), taken, self, saved=saved,
+                                 taken_names=[item.name for item in saved])
+            if profile is not None:
+                dialog.chosen.setCurrentIndex(max(dialog.chosen.findData(profile.name), 0))
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            self.config[SHARE_DEFAULTS_KEY] = dialog.defaults()
+            new = dialog.profile()
+            if new is not None:
+                self.config[share_server.PROFILES_KEY] = [item.to_dict() for item in saved] + [new.to_dict()]
+                store_profile_password(new, dialog.password.text())
+            self._save_config()
+            settings = dialog.settings()
+        try:
+            share = self.shares.start(settings)
+        except OSError as exc:
+            self._report(tr("No se pudo compartir {folder}: {error}", folder=folder, error=exc.strerror or exc))
+            return
+        self.show_shares(share)
+
+    def _add_share_menu(self, menu: QMenu, folder: str, enabled: bool, command: str | None = None) -> None:
+        """«Compartir esta carpeta en la red…»: sin perfiles, una opción; con perfiles, un submenú con ellos. `command` es el de la opción sin perfil;
+        sin él, se comparte `folder` directamente."""
+        saved = share_profiles(self.config)
+        custom = (lambda: self._run_guarded(lambda: self.share_folder(folder)))
+        if not saved:
+            if command:
+                self._add_command(menu, tr("Compartir esta carpeta en la red…"), command, enabled, "share")
+            else:
+                menu.addAction(themed("share"), tr("Compartir esta carpeta en la red…"), custom).setEnabled(enabled)
+            return
+        sub = menu.addMenu(themed("share"), tr("Compartir esta carpeta en la red…"))
+        sub.setEnabled(enabled)
+        for profile in saved:
+            sub.addAction(profile_label(profile), lambda p=profile: self._run_guarded(lambda: self.share_folder(folder, p)))
+        sub.addSeparator()
+        sub.addAction(tr("Elegir cómo…"), custom)
+        sub.addAction(themed("prefs"), tr("Administrar perfiles…"), lambda: QTimer.singleShot(0, lambda: self.open_preferences(share_page=True)))
+
+    def _run_guarded(self, action) -> None:
+        """Como un comando: un error se dice, no se pierde."""
+        try:
+            action()
+        except (OSError, ValueError) as exc:
+            self._report(str(exc))
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
+    @staticmethod
+    def _shareable(path: str) -> bool:
+        return (path != COMPUTER_PATH and not is_results(path) and not remote.is_remote(path) and archive.split_archive_path(path) is None
+                and os.path.isdir(path))
+
+    def show_shares(self, share=None) -> None:
+        """Las carpetas compartidas, en esa si se indica: en el panel lateral o en una ventana aparte, según las preferencias."""
+        if shares_in_window(self.config):
+            self.shares_dock.hide()
+            if self.shares_window is None:
+                self.shares_window = SharesWindow(self.shares, self)
+                self.shares_window.finished.connect(lambda _result: self._update_menu_checks())
+            self.shares_window.panel.show_share(share)
+            self.shares_window.show()
+            self.shares_window.raise_()
+            self.shares_window.activateWindow()
+        else:
+            if self.shares_window is not None:
+                self.shares_window.hide()
+            self.shares_dock.show()
+            self.shares_dock.raise_()
+            self.shares_panel.show_share(share)
+        self._update_menu_checks()
+
+    def _shares_shown(self) -> bool:
+        return not self.shares_dock.isHidden() or (self.shares_window is not None and self.shares_window.isVisible())
+
+    def _hide_shares(self) -> None:
+        self.shares_dock.hide()
+        if self.shares_window is not None:
+            self.shares_window.hide()
+        self._update_menu_checks()
+
+    def _shares_changed(self) -> None:
+        for group in self.groups:
+            for view in group.views():
+                group.retitle(view)
+        self._update_share_indicator()
+        sharing = bool(self.shares.shares)
+        if self._had_shares and not sharing:  # se ha dejado de compartir la última: ya no hay nada que ver
+            self._hide_shares()
+        self._had_shares = sharing
+
+    def _update_share_indicator(self) -> None:
+        shares = self.shares.shares
+        self.share_indicator.setVisible(bool(shares))
+        if shares:
+            self._fill_share_indicator(shares)
+        # La esquina del menú no crece sola al aparecer o cambiar el texto: sin esto, se recorta
+        corner = self.menuBar().cornerWidget(Qt.Corner.TopRightCorner)
+        if corner is not None:
+            corner.adjustSize()
+            self.menuBar().setCornerWidget(corner, Qt.Corner.TopRightCorner)
+            self.menuBar().updateGeometry()
+
+    def _fill_share_indicator(self, shares) -> None:
+        connected = self.shares.connected()
+        text = tr("Compartiendo {count} carpeta", count=1) if len(shares) == 1 else tr("Compartiendo {count} carpetas", count=len(shares))
+        if connected:
+            text += " · " + (tr("{count} conectado", count=1) if connected == 1 else tr("{count} conectados", count=connected))
+        self.share_indicator.setText(text)
+        self.share_indicator.setIcon(themed("share", LED_GREEN))  # el verde de las pestañas compartidas: se ve en los temas claros y oscuros
+        lines = [f"{share.settings.folder}  ({share.settings.protocol.upper()}, {share.settings.port}, "
+                 + (tr("solo lectura") if not share.settings.writable else tr("con escritura")) + ")" for share in shares]
+        self.share_indicator.setToolTip(tr("Carpetas compartidas en la red:") + "\n" + "\n".join(lines) + "\n\n" + tr("Pulsa para ver quién está conectado o dejar de compartir"))
+
     def build_sftp_menu(self, view: FileView) -> QMenu:
         menu = QMenu(self)
         on_server = remote.is_remote(view.path)  # ya conectado: primero hay que desconectarlo
@@ -4440,7 +4644,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.open_preferences(cmd.get("BARS"))
 
     def open_preferences(self, bars: str | None = None, tabs: bool = False, parent: QWidget | None = None, favorites_page: bool = False, styles_page: bool = False,
-                         new_style: bool = False, sessions_page: bool = False, sftp_page: bool = False) -> None:
+                         new_style: bool = False, sessions_page: bool = False, sftp_page: bool = False,
+                         share_page: bool = False) -> None:
         """`bars` abre la página de las barras de botones, en esa barra si no está vacío; `tabs`, la de las pestañas;
         `favorites_page`, la lista de favoritos; `styles_page`, la de los estilos; `new_style`, la misma con uno nuevo ya empezado; `sessions_page`, la de las sesiones."""
         language = self.config.get("language", i18n.AUTO)
@@ -4454,6 +4659,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         dialog.applied.connect(self._preferences_changed)
         if sftp_page:
             dialog.show_sftp()
+        elif share_page:
+            dialog.show_share_profiles()
         elif sessions_page:
             dialog.show_sessions()
         elif styles_page or new_style:
@@ -4482,6 +4689,8 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.breadcrumb.set_folder_menus(menus)
 
     def _preferences_changed(self) -> None:
+        if self._shares_shown():  # pasar del panel a la ventana, o al revés, se nota ya
+            self.show_shares()
         self.apply_theme()
         self._apply_general_status()
         self._apply_pane_frames()
@@ -4801,10 +5010,13 @@ class MainWindow(ExtraCommands, QMainWindow):
             lines.append(tr("Hay {running} operaciones en curso: se cancelarán.", running=self.jobs.running))
         if connections:
             lines.append(tr("Se cerrarán las conexiones SSH/SFTP/FTP con: {servers}.", servers=", ".join(connections)))
+        connected = self.shares.connected()
+        if connected:
+            lines.append(tr("Hay {count} conexiones a tus carpetas compartidas: se cortarán.", count=connected))
         if not lines and not always and self.config.get("confirm_exit", True) is False:
             return True
         lines.append(tr("¿Salir de {APP_NAME}?", APP_NAME=APP_NAME))
-        return self._confirm("\n\n".join(lines), dangerous=bool(connections or self.jobs.running))
+        return self._confirm("\n\n".join(lines), dangerous=bool(connections or connected or self.jobs.running))
 
     # ------------------------------------------------------------------ abrir y menú contextual
     def _open_file(self, view: FileView, entry, internal: bool = False) -> None:
@@ -4990,6 +5202,8 @@ class MainWindow(ExtraCommands, QMainWindow):
             add(tr("Abrir en una pestaña nueva"), "Go NEWTAB FROMSEL", icon="plus")
         if len(entries) == 1 and folders:
             menu.addAction(themed("favoritesadd"), tr("Añadir a favoritos"), lambda: self._add_favorite_dialog(view, folders[0].path))
+        if len(entries) == 1 and folders and local and self._shareable(folders[0].path):
+            self._add_share_menu(menu, folders[0].path, True)
         if images and not on_server:
             add(tr("Ver imágenes"), "Show", icon="show")
         if view.view_mode == "thumbnails":
@@ -5134,6 +5348,10 @@ class MainWindow(ExtraCommands, QMainWindow):
         add(tr("Panel remoto (SFTP/FTP)…"), "Set SFTP=Menu", not on_server, "remote")
         if on_server:
             add(tr("Desconectar del servidor"), "Set SFTP=Off", icon="disconnect")
+        if self.shares.share_for(view.path) is not None:
+            add(tr("Dejar de compartir esta carpeta"), "Set SHARE=Off", icon="share")
+        else:
+            self._add_share_menu(menu, view.path, self._shareable(view.path), "Set SHARE=Folder")
         add(tr("Abrir terminal aquí"), "CLI DOSPROMPT", not in_archive and not remote.is_remote(view.path), "terminal")
         add(tr("Añadir a favoritos"), "Favorites ADDDIALOG", icon="favoritesadd")
         menu.addAction(tr("Copiar la ruta de esta carpeta"), lambda: QApplication.clipboard().setText(view.path))
@@ -5459,6 +5677,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         for temp in self._temp_dirs:
             shutil.rmtree(temp, ignore_errors=True)
         self.remote_files.dispose()
+        self.shares.stop_all()
         remote.disconnect_all()
         QThreadPool.globalInstance().waitForDone(2000)
         event.accept()

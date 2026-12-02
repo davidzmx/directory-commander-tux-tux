@@ -97,6 +97,7 @@ _SHAPES = {
     "terminalonly": '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 9l3 3-3 3M12 15h5" stroke="{a}"/>',
     "remote": '<rect x="4" y="3" width="16" height="7" rx="1"/><rect x="4" y="12" width="16" height="7" rx="1"/><path d="M7 6.500h.1M7 15.500h.1" stroke="{a}" stroke-width="2.400"/><path d="M11 6.500h6M11 15.500h6"/>',
     "disconnect": '<rect x="4" y="3" width="16" height="7" rx="1"/><rect x="4" y="12" width="16" height="7" rx="1"/><path d="M14.500 13.500l5 5M19.500 13.500l-5 5" stroke="{a}" stroke-width="2"/><path d="M7 6.500h.1M7 15.500h.1" stroke-width="2.400"/>',
+    "share": '<circle cx="17.500" cy="5.500" r="2.500"/><circle cx="6.500" cy="12" r="2.500"/><circle cx="17.500" cy="18.500" r="2.500"/><path d="M8.700 10.800l6.600-4.100M8.700 13.200l6.600 4.100" stroke="{a}"/>',
     "filespane": '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 9h10M7 12h10M7 15h6" stroke="{a}"/>',
     "terminalgeneral":'<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 12h18M12 4v8"/><path d="M6.500 14l2 1.750-2 1.750M11 17.500h4" stroke="{a}"/>',
     "prefs": '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100"/>',

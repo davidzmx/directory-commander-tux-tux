@@ -105,6 +105,7 @@ class TabSettingsPages:
         layout.addLayout(default_row)
         layout.addSpacing(8)
         layout.addWidget(self._check("open_next_to_active", tr("Abrir nuevas pestañas al lado de la pestaña activa")))
+        layout.addWidget(self._check("duplicate_next_to_original", tr("Abrir las pestañas duplicadas al lado de la original")))
         rows = self._check("multi_row", tr("Acomodar las pestañas en varias filas cuando no quepan (arriba o abajo)"))
         layout.addWidget(rows)
         menu = self._check("overflow_menu", tr("Usar el menú » cuando las pestañas no tengan espacio"))

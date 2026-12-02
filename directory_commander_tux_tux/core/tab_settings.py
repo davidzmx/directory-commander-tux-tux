@@ -18,6 +18,7 @@ DEFAULTS: dict = {
     "double_click_path": "",
     "default_folder": "",
     "open_next_to_active": False,
+    "duplicate_next_to_original": True,  # «Duplicar pestaña»: la copia, justo a la derecha de la que se duplica
     "multi_row": True,
     "overflow_menu": True,
     "menu_all_tabs": False,
