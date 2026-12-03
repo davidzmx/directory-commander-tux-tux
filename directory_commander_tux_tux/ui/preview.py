@@ -13,6 +13,7 @@ from ..core import ai_metadata, archive, media_info
 from ..core.exiftool import DOWNLOAD_URL, find_exiftool, language_for, read_metadata, read_raw_metadata
 from ..core.listing import Entry, format_size, format_time
 from .animation import AnimationBar, AnimationPlayer, is_animated, read_frames
+from . import pdf_render
 from .background import run_bg
 from .code_view import CodeHighlighter, JsonTree, MarkdownView, is_json, is_markdown, json_lexer, lexer_for, pretty_json
 from .icons import themed
@@ -25,6 +26,7 @@ JSON_LIMIT = 16 * 1024 * 1024  # para verlo ordenado o en árbol hay que leerlo 
 WRAP_ANYWHERE_FROM = 24  # un nombre sin espacios más largo no cabría en un visor estrecho
 MEDIA_DELAY_MS = 150  # al recorrer la lista con el teclado no se abre cada archivo por el que se pasa
 METADATA_DELAY_MS = 120
+PDF_PAGE_SIDE = 1600  # la página se dibuja a este tamaño y se reduce al del visor: nítida aunque se agrande
 
 
 def shrink_freely(label: QLabel) -> None:
@@ -61,6 +63,23 @@ class PreviewPane(QWidget):
         self.animation = AnimationPlayer(self)
         self.animation.frameChanged.connect(self._show_animation_frame)
         self.animation_bar = AnimationBar(self.animation)
+        # Un PDF se ve página a página, con sus botones debajo.
+        self.pdf_bar = QWidget()
+        pdf_row = QHBoxLayout(self.pdf_bar)
+        pdf_row.setContentsMargins(6, 2, 6, 2)
+        self.pdf_back = QToolButton(autoRaise=True)
+        self.pdf_back.setToolTip(tr("Página anterior"))
+        self.pdf_back.clicked.connect(lambda: self._turn_pdf_page(-1))
+        self.pdf_forward = QToolButton(autoRaise=True)
+        self.pdf_forward.setToolTip(tr("Página siguiente"))
+        self.pdf_forward.clicked.connect(lambda: self._turn_pdf_page(1))
+        self.pdf_position = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        pdf_row.addWidget(self.pdf_back)
+        pdf_row.addWidget(self.pdf_position, 1)
+        pdf_row.addWidget(self.pdf_forward)
+        self.pdf_bar.hide()
+        self._pdf: tuple[Entry, int, int] | None = None  # el documento, la página que se ve y cuántas tiene
+        self._apply_pdf_icons()
         self._frames_call = None
         self._resume_animation = False
         self.text = QPlainTextEdit(readOnly=True)
@@ -111,6 +130,7 @@ class PreviewPane(QWidget):
         layout.addWidget(self.modes)
         layout.addWidget(self.stack, 1)
         layout.addWidget(self.animation_bar)
+        layout.addWidget(self.pdf_bar)
         self.show_entry(None)
 
     def show_entry(self, entry: Entry | None) -> None:
@@ -122,6 +142,8 @@ class PreviewPane(QWidget):
         self.modes.hide()
         self._stop_media()
         self._stop_animation()
+        self._pdf = None
+        self.pdf_bar.hide()
         if entry is None:
             self.title.setText("")
             self.info.setText(tr("Selecciona un archivo para verlo aquí"))
@@ -146,6 +168,9 @@ class PreviewPane(QWidget):
             self.stack.setCurrentWidget(self.info)
             run_bg(lambda _s: _read_image(entry.path), lambda result: self._show_image(generation, *result, entry))
             return
+        if entry.extension in pdf_render.PDF_EXTENSIONS and pdf_render.available():
+            self._show_pdf_page(generation, entry, 0)
+            return
         limit = JSON_LIMIT if is_json(entry.name) else TEXT_LIMIT
         run_bg(lambda _s: _read_text(entry.path, limit), lambda txt: self._show_text(generation, txt, entry),
                lambda exc: self._show_info(generation, str(exc)))
@@ -160,6 +185,8 @@ class PreviewPane(QWidget):
         failed = lambda exc: self._show_info(generation, str(exc))  # noqa: E731
         if entry.extension in IMAGE_EXTENSIONS:
             run_bg(lambda _s: _read_image(entry.path, True), lambda result: self._show_image(generation, *result, entry), failed)
+        elif entry.extension in pdf_render.PDF_EXTENSIONS and pdf_render.available():
+            self._show_pdf_page(generation, entry, 0)
         else:
             run_bg(lambda _s: _decode_text(archive.read_member_start(entry.path, TEXT_LIMIT)), lambda text: self._show_text(generation, text, entry), failed)
 
@@ -241,8 +268,51 @@ class PreviewPane(QWidget):
 
     def apply_icons(self) -> None:
         self.animation_bar.apply_icons()
+        self._apply_pdf_icons()
         if self.media is not None:
             self.media.apply_icons()
+
+    # ---------------------------------------------------------------- PDF
+    def _apply_pdf_icons(self) -> None:
+        self.pdf_back.setIcon(themed("goback"))
+        self.pdf_forward.setIcon(themed("goforward"))
+
+    def _show_pdf_page(self, generation: int, entry: Entry, index: int) -> None:
+        """Una página, dibujada en segundo plano. Mientras, se sigue viendo la anterior."""
+        if self._pdf is None:
+            self.info.setText(tr("Cargando…"))
+            self.stack.setCurrentWidget(self.info)
+        path, in_archive = entry.path, entry.in_archive
+
+        def work(_sink):
+            source = archive.read_member(path, pdf_render.MAX_PDF_BYTES) if in_archive else path
+            return pdf_render.render(source, index, PDF_PAGE_SIDE) if source else None
+
+        run_bg(work, lambda page: self._pdf_page_ready(generation, entry, page), lambda exc: self._show_info(generation, str(exc)))
+
+    def _pdf_page_ready(self, generation: int, entry: Entry, page) -> None:
+        if generation != self._generation:
+            return
+        if page is None:
+            self._show_info(generation, tr("{type_label}\nNo se pudo leer: puede estar dañado o protegido con contraseña", type_label=entry.type_label))
+            return
+        first = self._pdf is None
+        self._pdf = (entry, page.index, page.count)
+        if first:
+            self.title.setText(self.title.text() + " · " + tr("{count} páginas", count=page.count) if page.count != 1 else self.title.text() + " · " + tr("1 página"))
+        self._pixmap = QPixmap.fromImage(page.image)
+        self.stack.setCurrentWidget(self.image)
+        self._fit_image()
+        self.pdf_position.setText(tr("Página {page} de {count}", page=page.index + 1, count=page.count))
+        self.pdf_back.setEnabled(page.index > 0)
+        self.pdf_forward.setEnabled(page.index < page.count - 1)
+        self.pdf_bar.setVisible(page.count > 1)
+
+    def _turn_pdf_page(self, delta: int) -> None:
+        if self._pdf is not None:
+            entry, index, count = self._pdf
+            if 0 <= index + delta < count:
+                self._show_pdf_page(self._generation, entry, index + delta)
 
     def dispose(self) -> None:
         self._stop_media()

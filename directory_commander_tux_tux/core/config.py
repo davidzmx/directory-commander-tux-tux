@@ -232,6 +232,7 @@ DEFAULTS: dict = {
     "full_row_select": False,
     "hover_info": True,
     "hover_preview_size": "standard",
+    "shortcuts": {},  # orden: sus teclas, solo las que no son como de serie ("" quita el atajo)
     "hover_animate": True,  # los GIF animados se mueven en la vista previa al pasar el ratón
     "hover_animation_mb": 48,  # la memoria de cada animación; lo que no quepa no se reproduce
     "hover_animations_kept": 4,  # cuántas se recuerdan para no volver a leerlas

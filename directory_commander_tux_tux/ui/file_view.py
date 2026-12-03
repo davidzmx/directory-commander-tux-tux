@@ -350,6 +350,30 @@ def paint_level(painter, view, rect: QRect, entry) -> None:
         painter.fillRect(rect, theme.level_color(view.pane_role, entry.depth))
 
 
+def selection_color_for(role: str) -> QColor:
+    t = theme.current()
+    return QColor(t.sel_dest if role == "dest" else t.sel_other if role == "other" else t.sel_source)
+
+
+def paint_full_name(painter: QPainter, view, box: QRect, name: str) -> None:
+    """El nombre entero de un elemento seleccionado, sobre lo que haya a su derecha, con el color de la selección."""
+    margin = view.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, view) + 1
+    painter.fillRect(box, view.selection_color())
+    painter.setPen(QColor(theme.current().sel_text))
+    shown = view.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, box.width() - 2 * margin)  # al borde de la lista, sí se recorta
+    painter.drawText(box.adjusted(margin, 0, -margin, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, shown)
+
+
+def overflow_box(view, text: QRect, cell: QRect, name: str, metrics) -> QRect | None:
+    """Lo que ocuparía el nombre entero si no cabe en `text`: desde donde empieza hasta donde acaba, sin pasar del borde de la lista."""
+    margin = view.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, view) + 1
+    width = metrics.horizontalAdvance(name)
+    if width <= text.width() - 2 * margin:
+        return None
+    right = min(view.viewport().rect().right(), text.left() + width + 3 * margin)
+    return QRect(text.left(), cell.top(), right - text.left() + 1, cell.height())
+
+
 class CellDelegate(QStyledItemDelegate):
     """Columnas distintas del nombre: solo se marcan como seleccionadas con la selección de fila completa."""
 
@@ -607,9 +631,9 @@ class ItemDelegate(QStyledItemDelegate):
             return super().sizeHint(option, index)
         entry = index.data(EntryRole)
         metrics = option.fontMetrics
-        limit = view.name_limit * metrics.averageCharWidth() if view.name_limit else 0
+        limit = view.name_limit * metrics.averageCharWidth() if view.name_limit and not view.name_width else 0
         marks = tuple(reserved_badges(index))
-        key = (entry.display_name, entry.depth, index.model().check_mode, metrics.height(), metrics.averageCharWidth(), limit, marks) if entry else None
+        key = (entry.display_name, entry.depth, index.model().check_mode, metrics.height(), metrics.averageCharWidth(), limit, view.name_width, marks) if entry else None
         size = self._sizes.get(key) if key else None
         if size is None:
             adv = metrics.horizontalAdvance(entry.display_name) if entry else 0
@@ -620,6 +644,8 @@ class ItemDelegate(QStyledItemDelegate):
                 deco_w = option.decorationSize.width() if option.decorationSize.isValid() else 16
                 width = min(width, limit + deco_w + 12)
             size = QSize(width + self._indent(index) + inline_marks_width(marks, option.font), metrics.height() + 3)
+            if view.name_width:  # el ancho del nombre elegido a mano en detalles: el de cada columna, como mucho
+                size.setWidth(min(size.width(), view.name_width))
             if key:
                 if len(self._sizes) >= _MAX_REMEMBERED_SIZES:
                     self._sizes.clear()
@@ -811,8 +837,52 @@ class DetailsView(_DropMixin, QTableView):
         return marker_rect(self._name_delegate.icon_rect(self, option, name_index)).contains(position)
 
     def selection_color(self) -> QColor:
-        t = theme.current()
-        return QColor(t.sel_dest if self.pane_role == "dest" else t.sel_other if self.pane_role == "other" else t.sel_source)
+        return selection_color_for(self.pane_role)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        self._paint_full_names()
+
+    def full_name_box(self, row: int) -> QRect | None:
+        """Donde va el nombre entero de una fila que no cabe en su columna: desde donde empieza, por encima de las columnas
+        de al lado, hasta el borde de la lista. None si cabe, o si el nombre no se ve."""
+        model = self.model()
+        entry = model.entry(row) if model is not None else None
+        index = model.index(row, 0) if entry is not None else QModelIndex()
+        cell = self.visualRect(index)
+        if entry is None or entry.is_group or not cell.isValid() or self.isColumnHidden(0):
+            return None
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.rect = cell.adjusted(self._name_delegate._offset(entry), 0, -inline_marks_width(row_badges(index), option.font), 0)
+        self._name_delegate.initStyleOption(option, index)
+        text = self.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, self)
+        return overflow_box(self, text, cell, entry.display_name, option.fontMetrics)
+
+    def _paint_full_names(self) -> None:
+        """Como en otros exploradores: el nombre seleccionado que no cabe se ve entero, aunque tape las columnas siguientes."""
+        selection, model = self.selectionModel(), self.model()
+        if selection is None or model is None or not selection.hasSelection():
+            return
+        area = self.viewport().rect()
+        first, last = self.rowAt(area.top()), self.rowAt(area.bottom())
+        if first < 0:
+            return
+        last = model.rowCount() - 1 if last < 0 else last
+        editing = self.state() == QAbstractItemView.State.EditingState
+        painter = None
+        for row in range(first, last + 1):
+            if not selection.isRowSelected(row, QModelIndex()) or (editing and self.currentIndex().row() == row):
+                continue
+            box = self.full_name_box(row)
+            if box is None:
+                continue
+            if painter is None:
+                painter = QPainter(self.viewport())
+                painter.setFont(self.font())
+            paint_full_name(painter, self, box, model.entry(row).display_name)
+        if painter is not None:
+            painter.end()
 
     def name_index_at(self, position: QPoint) -> QModelIndex:
         """Índice del archivo bajo ese punto. Sin selección de fila completa, solo cuenta su nombre."""
@@ -878,6 +948,7 @@ class ItemsView(_DropMixin, QListView):
         self.full_row = False
         self.single_click = False
         self.name_limit = 0  # en la lista, el ancho máximo de una columna, en caracteres; 0 sin límite
+        self.name_width = 0  # en píxeles: el de la columna del nombre en detalles, si se eligió a mano. Manda sobre el anterior
         self.thumb_size = 128
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)  # se ven el principio y la extensión
         self.level_colors = True
@@ -967,6 +1038,60 @@ class ItemsView(_DropMixin, QListView):
         for changed in (previous, row):
             if changed >= 0:
                 self.viewport().update(self.visualRect(self.model().index(changed, 0)))
+
+    def selection_color(self) -> QColor:
+        return selection_color_for(self.pane_role)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.list_mode:
+            self._paint_full_names()
+
+    def selectionChanged(self, selected, deselected) -> None:
+        super().selectionChanged(selected, deselected)
+        if self.list_mode:
+            # Qt solo vuelve a pintar la celda del archivo: el nombre entero llega más allá, y al quitar la selección
+            # tiene que volver a verse lo que tapaba.
+            width = self.viewport().width()
+            for index in selected.indexes() + deselected.indexes():
+                cell = self.visualRect(index)
+                if cell.isValid():
+                    self.viewport().update(QRect(cell.left(), cell.top(), width - cell.left(), cell.height()))
+
+    def full_name_box(self, index: QModelIndex) -> QRect | None:
+        """En la lista: donde va el nombre entero de un archivo que no cabe en su columna, o None si cabe."""
+        entry = index.data(EntryRole) if index.isValid() else None
+        cell = self.visualRect(index)
+        if entry is None or entry.is_group or not cell.isValid() or self.itemDelegate() is not self._plain:
+            return None
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.rect = cell.adjusted(0, 0, -inline_marks_width(row_badges(index), option.font), 0)
+        self._plain.initStyleOption(option, index)
+        option.rect = option.rect.adjusted(self._plain._indent(index), 0, 0, 0)
+        text = self.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, self)
+        return overflow_box(self, text, cell, entry.display_name, option.fontMetrics)
+
+    def _paint_full_names(self) -> None:
+        """Como en detalles: el nombre seleccionado que no cabe se ve entero, aunque tape la columna de al lado."""
+        selection = self.selectionModel()
+        if selection is None or not selection.hasSelection():
+            return
+        area = self.viewport().rect()
+        editing = self.state() == QAbstractItemView.State.EditingState
+        painter = None
+        for index in selection.selectedIndexes():
+            if index.column() != 0 or (editing and index == self.currentIndex()) or not self.visualRect(index).intersects(area):
+                continue
+            box = self.full_name_box(index)
+            if box is None:
+                continue
+            if painter is None:
+                painter = QPainter(self.viewport())
+                painter.setFont(self.font())
+            paint_full_name(painter, self, box, index.data(EntryRole).display_name)
+        if painter is not None:
+            painter.end()
 
     def name_rect(self, index: QModelIndex) -> QRect:
         if self.itemDelegate() is not self._plain:
@@ -1984,6 +2109,7 @@ class FileView(QWidget):
         by_hand = bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)  # arrastrando su borde o con doble clic en él
         if column == 0 and by_hand:
             self._name_manual = True
+            self._sync_list_width()
         elif column != 0:
             self._fit_name()
         if by_hand:
@@ -2011,10 +2137,12 @@ class FileView(QWidget):
                     self._name_manual = True
         self._setting_widths = False
         self._fit_name()
+        self._sync_list_width()
 
     def fit_name_to_pane(self) -> None:
         self._name_manual = False
         self._fit_name()
+        self._sync_list_width()
         self.columnsResized.emit(self.column_widths())
 
     def _header_menu(self, position: QPoint) -> None:
@@ -2407,6 +2535,7 @@ class FileView(QWidget):
         self.view_mode = mode
         self.model.show_thumbnails = mode in ("thumbnails", "filmstrip", "tiles")
         if mode != "details":
+            self._sync_list_width()
             self.thumbs.configure(mode)
         if hasattr(self, "thumb_size_button"):
             self.thumb_size_button.setVisible(mode == "thumbnails")
@@ -2530,10 +2659,23 @@ class FileView(QWidget):
     def name_is_cut(self, index: QModelIndex) -> bool:
         """Si en la lista no se ve el nombre entero."""
         items = self.thumbs
-        if self.current_view is not items or not items.list_mode or not items.name_limit:
+        if self.current_view is not items or not items.list_mode or not (items.name_limit or items.name_width):
             return False
         entry = index.data(EntryRole)
-        return entry is not None and items.fontMetrics().horizontalAdvance(entry.display_name) > items.name_limit * items.fontMetrics().averageCharWidth()
+        if entry is None:
+            return False
+        if items.name_width:  # icono y márgenes, como al medirlo para la lista
+            return items.fontMetrics().horizontalAdvance(entry.display_name) + 34 > items.name_width
+        return items.fontMetrics().horizontalAdvance(entry.display_name) > items.name_limit * items.fontMetrics().averageCharWidth()
+
+    def _sync_list_width(self) -> None:
+        """Como en otros exploradores: la lista usa el ancho que se le dio a mano al nombre en detalles. Si el nombre
+        vuelve a ajustarse al panel, la lista vuelve a su límite de caracteres."""
+        width = self.details.columnWidth(COLUMN_INDEX["name"]) if self._name_manual else 0
+        if width != self.thumbs.name_width:
+            self.thumbs.name_width = width
+            if self.thumbs.list_mode:
+                self.thumbs.scheduleDelayedItemsLayout()
 
     def set_single_click(self, enabled: bool) -> None:
         """Un clic abre, como en el modo de un clic del escritorio; para seleccionar, la marca + del icono, Ctrl o Mayús."""

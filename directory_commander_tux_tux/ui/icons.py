@@ -122,6 +122,7 @@ _SHAPES = {
     "segmentstart": '<path d="M9 4H6v16h3" stroke-width="2.200"/><path d="M12 7l8 5-8 5z" fill="{a}" stroke="{a}"/>',
     "segmentend": '<path d="M15 4h3v16h-3" stroke-width="2.200"/><path d="M4 7l8 5-8 5z" fill="{a}" stroke="{a}"/>',
     "segmentloop": '<path d="M4 4v16M20 4v16" stroke-width="2.200"/><path d="M8 10a4 4 0 0 1 8 0v2" stroke="{a}"/><path d="M13.500 10.500L16 13l2.500-2.500" stroke="{a}"/><path d="M8 14v1a2 2 0 0 0 2 2h3" stroke="{a}"/>',
+    "segmentlist": '<path d="M4 6h3M4 12h3M4 18h3" stroke="{a}" stroke-width="2.400"/><path d="M10 6h10M10 12h10M10 18h10"/>',
     "exportclip": '<rect x="3" y="6" width="12" height="12" rx="1"/><path d="M15 10l4-2.500v9L15 14"/><path d="M7 3v6M5 7l2 2 2-2" stroke="{a}"/>',
     "saveframe": '<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.500"/>',
     "themetoggle": '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="{c}"/>',

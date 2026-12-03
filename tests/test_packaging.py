@@ -384,3 +384,12 @@ def test_the_optional_programs_of_the_installer_can_be_left_empty():
     assert "CreateInputQueryPage" in script and "function NextButtonClick" in script
     for language in ("spanish", "english"):
         assert f"{language}.ToolMissing=" in script
+
+
+def test_libraries_that_bundle_others_ship_their_license_texts(tmp_path):
+    pytest.importorskip("pypdfium2")
+    build.copy_bundled_licenses(str(tmp_path))
+    texts = {os.path.relpath(os.path.join(root, name), tmp_path) for root, _dirs, names in os.walk(tmp_path) for name in names}
+    assert any(text.startswith("pypdfium2") and "freetype" in text.lower() for text in texts)  # las de PDFium, no solo la suya
+    with open(os.path.join(ROOT, "THIRD_PARTY_NOTICES.md"), encoding="utf-8") as source:
+        assert "PDFium" in source.read()

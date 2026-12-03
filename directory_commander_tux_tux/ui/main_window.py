@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
-from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, styles, tab_settings, windows_shell
+from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_settings, windows_shell
 from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
@@ -234,6 +234,14 @@ def move_to_trash(path: str) -> bool:
 RESULTS_REFRESH_MS = 400
 MAX_TAB_NAME = 32
 FAVORITE_SHORTCUT = "Ctrl+D"
+FAVORITE_COMMAND = "Favorites ADDDIALOG"
+
+
+def shortcut_catalog() -> list[tuple[str, str, str, str]]:
+    """Las órdenes que pueden tener atajo, como (menú, nombre, orden, teclas de serie): las de los menús y alguna más."""
+    rows = [(menu, label, command, shortcut or "") for menu, label, _icon, shortcut, command, _pane_only in MENU_ITEMS if label]
+    rows.append((N_("&Favoritos"), N_("Añadir a favoritos…"), FAVORITE_COMMAND, FAVORITE_SHORTCUT))
+    return rows
 OVERFLOW_BUTTON_WIDTH = 20
 MAX_WIDGET_SIZE = 16777215
 TAB_POSITIONS = {"top": QTabWidget.TabPosition.North, "bottom": QTabWidget.TabPosition.South,
@@ -1834,6 +1842,8 @@ class MainWindow(ExtraCommands, QMainWindow):
                 pass  # al arrancar, aún sin paneles
 
     def _build_menus(self) -> None:
+        self._command_actions: dict[str, QAction] = {}
+        self._own_shortcut_actions: list[QAction] = []
         self._menu_icons: list[tuple[QAction, str]] = []
         self._checked_menu_actions: list[tuple[QAction, str]] = []
         menus: dict[str, QMenu] = {}
@@ -1852,14 +1862,14 @@ class MainWindow(ExtraCommands, QMainWindow):
             if icon:
                 action.setIcon(themed(icon))
                 self._menu_icons.append((action, icon))
-            if shortcut:
-                action.setShortcuts([QKeySequence(s) for s in shortcut.split(";")])
-                if pane_only:
-                    # Para que Supr o Ctrl+C en el panel de búsqueda no actúen sobre los archivos.
-                    action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-                    central.addAction(action)
-                else:
-                    self.addAction(action)
+            # Cualquiera puede recibir un atajo en Preferencias: todas se añaden, tengan atajo de serie o no.
+            if pane_only:
+                # Para que Supr o Ctrl+C en el panel de búsqueda no actúen sobre los archivos.
+                action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                central.addAction(action)
+            else:
+                self.addAction(action)
+            self._command_actions[command] = action
             action.triggered.connect(lambda _=False, c=command: self.run_command(c))
             menu.addAction(action)
             if command in self._menu_states():
@@ -1882,9 +1892,29 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.menuBar().insertMenu(menus["&Ajustes"].menuAction(), self.favorites_menu)
         self._build_session_corner()
         add_favorite = QAction(self)
-        add_favorite.setShortcut(FAVORITE_SHORTCUT)
-        add_favorite.triggered.connect(lambda: self.run_command("Favorites ADDDIALOG"))
+        add_favorite.triggered.connect(lambda: self.run_command(FAVORITE_COMMAND))
         self.addAction(add_favorite)
+        self._command_actions[FAVORITE_COMMAND] = add_favorite
+        self.apply_shortcuts()
+
+    def apply_shortcuts(self) -> None:
+        """Las teclas de cada orden: las elegidas en Preferencias o las de serie. Las órdenes propias, con su acción."""
+        defaults = {command: keys for _menu, _label, command, keys in shortcut_catalog()}
+        mapping = shortcuts.effective(defaults, shortcuts.normalize(self.config.get(shortcuts.KEY)))
+        for action in self._own_shortcut_actions:
+            self.removeAction(action)
+            action.deleteLater()
+        self._own_shortcut_actions = []
+        for command, keys in mapping.items():
+            action = self._command_actions.get(command)
+            if action is None:
+                if not keys:
+                    continue
+                action = QAction(self)
+                action.triggered.connect(lambda _=False, c=command: self.run_command(c))
+                self.addAction(action)
+                self._own_shortcut_actions.append(action)
+            action.setShortcuts([QKeySequence(key) for key in keys])
 
     # ------------------------------------------------------------------ sesiones guardadas
     def _build_session_corner(self) -> None:
@@ -4768,6 +4798,7 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     def _preferences_changed(self) -> None:
         self._folder_colors_changed()
+        self.apply_shortcuts()
         if self._shares_shown():  # pasar del panel a la ventana, o al revés, se nota ya
             self.show_shares()
         self.apply_theme()

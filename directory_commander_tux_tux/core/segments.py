@@ -1,0 +1,73 @@
+"""Los segmentos marcados en un vídeo: tramos entre dos marcas, en milisegundos. Sin Qt, para poder probarlo sin interfaz.
+
+Se guardan en orden y sin solaparse: marcar uno que pisa a otro los une. Cada uno puede estar elegido o no; los elegidos son los que
+se repiten en bucle y los que se exportan."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+MIN_SEGMENT_MS = 40  # más corto que un fotograma no se puede repetir ni exportar
+
+
+@dataclass
+class Segment:
+    start: int
+    end: int
+    chosen: bool = True
+
+    @property
+    def duration(self) -> int:
+        return self.end - self.start
+
+    def contains(self, position: int) -> bool:
+        return self.start <= position < self.end
+
+
+def add(segments: list[Segment], start: int, end: int) -> list[Segment]:
+    """Con uno nuevo, en el orden que vengan las marcas. Los que se tocan o se solapan quedan en uno, elegido."""
+    start, end = min(start, end), max(start, end)
+    if end - start < MIN_SEGMENT_MS:
+        return list(segments)
+    result: list[Segment] = []
+    for segment in sorted(segments, key=lambda s: s.start):
+        if segment.end < start or segment.start > end:
+            result.append(segment)
+        else:
+            start, end = min(start, segment.start), max(end, segment.end)
+    result.append(Segment(start, end))
+    return sorted(result, key=lambda s: s.start)
+
+
+def at(segments: list[Segment], position: int) -> int | None:
+    """El índice del segmento en que está esa posición."""
+    return next((index for index, segment in enumerate(segments) if segment.contains(position)), None)
+
+
+def start_before(segments: list[Segment], position: int) -> int:
+    """Dónde empieza un segmento que se cierra en `position` sin haber marcado su inicio: tras el anterior, o al principio del vídeo."""
+    return max((segment.end for segment in segments if segment.end <= position), default=0)
+
+
+def next_jump(segments: list[Segment], position: int) -> int | None:
+    """Repitiendo los elegidos: adónde saltar desde `position`, o None si se sigue. Dentro de uno se sigue; al llegar a su fin,
+    o fuera de todos, se va al inicio del siguiente, y tras el último se vuelve al primero."""
+    chosen = [segment for segment in segments if segment.chosen]
+    if not chosen or any(segment.contains(position) for segment in chosen):
+        return None
+    following = next((segment for segment in chosen if segment.start > position), None)
+    return (following or chosen[0]).start
+
+
+def format_length(milliseconds: int) -> str:
+    """Una duración como se lee mejor: «45.3 s» por debajo del minuto; si no, «1:59.2» o «1:02:03.5»."""
+    tenths = round(max(0, milliseconds) / 100)
+    seconds, tenth = divmod(tenths, 10)
+    if seconds < 60:
+        return f"{seconds}.{tenth} s"
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}.{tenth}" if hours else f"{minutes}:{seconds:02d}.{tenth}"
+
+
+def chosen(segments: list[Segment]) -> list[tuple[int, int]]:
+    return [(segment.start, segment.end) for segment in segments if segment.chosen]

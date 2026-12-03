@@ -13,7 +13,7 @@ from ..core import ai_metadata, archive, file_metadata, fsops, git_tools, media_
 from ..core.drives import DRIVE_GROUPS
 from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_results, list_dir, matches_content_type, matches_filter,
                             sort_entries)
-from . import theme
+from . import pdf_render, theme
 from .background import run_bg
 from .drag_drop import path_url
 from ..core.i18n import tr
@@ -60,6 +60,7 @@ _video_pool.setMaxThreadCount(2)
 # Se conservan al volver a leer la carpeta y al cambiar de pestaña: los de los vídeos cuestan, y los de las carpetas leen varias imágenes.
 _video_thumbs: OrderedDict = OrderedDict()
 _folder_thumbs: OrderedDict = OrderedDict()
+_pdf_thumbs: OrderedDict = OrderedDict()
 _pending_previews: set = set()
 
 
@@ -746,6 +747,37 @@ class FileModel(QAbstractTableModel):
             return self._folder_preview(entry)
         if entry.extension in media_info.VIDEO_EXTENSIONS and self.video_thumbnails != "off" and local:
             return self._video_preview(entry)
+        if entry.extension in pdf_render.PDF_EXTENSIONS and not entry.is_dir and pdf_render.available() and not remote.is_remote(entry.path):
+            return self._pdf_preview(entry)
+        return None
+
+    def _pdf_preview(self, entry: Entry) -> QIcon | None:
+        """La primera página, como una hoja. De dentro de un comprimido se lee a memoria. Si no se puede leer, el icono."""
+        path, side = entry.path, self.thumb_size
+        in_archive = entry.in_archive or self._in_archive
+        key = ("pdf", path, entry.mtime, entry.size, side)
+        if key in _pdf_thumbs:
+            _pdf_thumbs.move_to_end(key)
+            return _pdf_thumbs[key] or None
+        if key in _pending_previews or entry.size <= 0:
+            return None
+        _pending_previews.add(key)
+
+        def work(_sink):
+            source = archive.read_member(path, pdf_render.MAX_PDF_BYTES) if in_archive else path
+            page = pdf_render.render(source, 0, side) if source else None
+            return pdf_render.as_sheet(page.image) if page is not None else QImage()
+
+        def done(image) -> None:
+            _pending_previews.discard(key)
+            _remember(_pdf_thumbs, key, QIcon(QPixmap.fromImage(image)) if not image.isNull() else False)
+            self._repaint_path(path)
+
+        def failed(_exc) -> None:
+            _pending_previews.discard(key)
+            _remember(_pdf_thumbs, key, False)
+
+        run_bg(work, on_done=done, on_error=failed, pool=_thumb_pool)
         return None
 
     def _repaint_path(self, path: str) -> None:

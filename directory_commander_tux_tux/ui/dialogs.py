@@ -24,6 +24,7 @@ from .styles_page import StylesPage
 from .context_menu_pages import ContextMenuPages
 from .favorites_pages import FavoritesPage, RecentPage, FrequentFoldersPage, FrequentPointsPage
 from .hover_card import HOVER_PREVIEW_SIZES
+from .shortcuts_page import ShortcutsPage
 from .preference_pages import PreferencePages
 from .sessions_page import SessionsPage
 from .sftp import SftpPage
@@ -513,6 +514,8 @@ class PreferencesDialog(QDialog):
             self.pages.addTab(page, title, tr("Menús"))
         self.bar_buttons = BarButtonsPage(config)
         self.pages.addTab(self.bar_buttons, tr("Barras de botones"), tr("Barras y estilos"))
+        self.shortcuts_page = ShortcutsPage(config)
+        self.pages.addTab(self.shortcuts_page, tr("Atajos de teclado"), tr("Barras y estilos"))
         self.styles_page = StylesPage(config)
         self.pages.addTab(self.styles_page, tr("Estilos"), tr("Barras y estilos"))
         self.favorites_page = FavoritesPage(config)
@@ -757,6 +760,7 @@ class PreferencesDialog(QDialog):
         self.sftp_page.apply_to(config)
         self.share_page.apply_to(config)
         self.folder_colors_page.apply_to(config)
+        self.shortcuts_page.apply_to(config)
         self.file_manager_page.apply_to(config)
         config["unfold_archives"] = self.unfold_archives.isChecked()
         config["path_folder_menus"] = self.path_folder_menus.isChecked()

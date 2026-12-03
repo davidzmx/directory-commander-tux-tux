@@ -64,7 +64,34 @@ def build_exe() -> str:
     for name in LEGAL_FILES:
         shutil.copy(os.path.join(ROOT, name), folder)
     shutil.copytree(LICENSE_TEXTS, os.path.join(folder, "licenses"), dirs_exist_ok=True)
+    copy_bundled_licenses(os.path.join(folder, "licenses"))
     return folder
+
+
+BUNDLED_LICENSES = ("pypdfium2",)  # llevan dentro bibliotecas de otros (PDFium y las suyas): sus textos van con el programa
+
+
+def copy_bundled_licenses(target: str) -> None:
+    """Los textos de licencia que traen esos paquetes en su dist-info, cada uno en su carpeta. Sin el paquete, nada."""
+    from importlib import metadata
+    for name in BUNDLED_LICENSES:
+        try:
+            files = metadata.distribution(name).files or []
+        except metadata.PackageNotFoundError:
+            continue
+        for item in files:
+            parts = pathlib_parts(str(item))
+            if "licenses" in parts[:2] or parts[-1].upper().startswith(("LICENSE", "COPYING")):
+                source = item.locate()
+                if os.path.isfile(source):
+                    relative = os.path.join(*parts[parts.index("licenses") + 1:]) if "licenses" in parts else parts[-1]
+                    destination = os.path.join(target, name, relative)
+                    os.makedirs(os.path.dirname(destination), exist_ok=True)
+                    shutil.copy(source, destination)
+
+
+def pathlib_parts(relative: str) -> list[str]:
+    return [part for part in relative.replace("\\", "/").split("/") if part]
 
 
 def _app_folder() -> str:

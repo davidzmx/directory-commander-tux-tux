@@ -14,6 +14,7 @@ from ..core.listing import Entry, format_size, format_time, list_dir, sort_entri
 from ..core.media_info import (MediaInfo, codec_name, format_duration, is_media_extension, read_media_info,
                                video_frame)
 from .animation import AnimationPlayer, is_animated, read_frames
+from . import pdf_render
 from .background import run_bg
 from .model import IMAGE_EXTENSIONS, _thumb_pool, icon_for, image_reader
 from ..core.i18n import N_, tr
@@ -27,6 +28,7 @@ HOVER_PREVIEW_SIZES: dict[str, tuple[QSize, str]] = {
 }
 
 THUMB_BOX = QSize(112, 150)
+PDF_FULL_SIDE = 1100  # la vista previa «tamaño real» de un PDF: una página que se lea en pantalla
 FOLDER_ICON_BOX = QSize(64, 64)
 FOLDER_NAMES_SHOWN = 10
 FOLDER_SIZE_SECONDS = 3.0
@@ -227,6 +229,9 @@ class HoverCard(QFrame):
         def work(_sink):
             if member and extension in IMAGE_EXTENSIONS:
                 return read_image_info(path, True), None, None
+            if extension in pdf_render.PDF_EXTENSIONS and (readable or member):
+                source = archive.read_member(path, pdf_render.MAX_PDF_BYTES) if member else path
+                return None, None, None, pdf_render.page_count(source) if source else 0
             if not readable:
                 return None, None, None
             generated = ai_metadata.read_generation(path, extension) if extension in ai_metadata.IMAGE_EXTENSIONS | ai_metadata.VIDEO_EXTENSIONS else None
@@ -239,11 +244,13 @@ class HoverCard(QFrame):
         run_bg(work, lambda value: self._details_ready(token, entry, *value),
                lambda _exc: self._details_ready(token, entry, None, None))
 
-    def _details_ready(self, token: int, entry: Entry, image, media, generated=None) -> None:
+    def _details_ready(self, token: int, entry: Entry, image, media, generated=None, pages: int = 0) -> None:
         if token != self._token:
             return
         subtitle, rows = card_details(entry, image, media)
         self._reset_content(entry, subtitle, folder=False)
+        if pages:
+            rows.append((tr("Páginas"), str(pages)))
         for label, value in rows + generation_rows(generated):
             self._add_row(label, value)
         self._reveal()
@@ -346,7 +353,8 @@ class HoverCard(QFrame):
         is_image = bool(image and image[0]) and entry.size <= MAX_IMAGE_FILE
         cover = media.cover if media is not None else None
         is_video = media is not None and media.kind == "video"
-        if not (is_image or cover or is_video):
+        is_pdf = entry.extension in pdf_render.PDF_EXTENSIONS and pdf_render.available() and 0 < entry.size <= pdf_render.MAX_PDF_BYTES
+        if not (is_image or cover or is_video or is_pdf):
             return
         ffmpeg_dir, duration = self.ffmpeg_dir, media.duration if media is not None else 0.0
         in_archive = entry.in_archive
@@ -355,6 +363,11 @@ class HoverCard(QFrame):
         def work(_sink):
             if is_image:
                 return _image_thumb(path, in_archive, target_box)
+            if is_pdf:  # la primera página, a la medida de la tarjeta; a tamaño real, como una pantalla
+                source = archive.read_member(path, pdf_render.MAX_PDF_BYTES) if in_archive else path
+                side = max(target_box.width(), target_box.height()) if not target_box.isEmpty() else PDF_FULL_SIDE
+                page = pdf_render.render(source, 0, side) if source else None
+                return pdf_render.as_sheet(page.image) if page is not None else QImage()
             raw = cover or video_frame(path, ffmpeg_dir, duration)
             return QImage.fromData(raw) if raw else QImage()
 

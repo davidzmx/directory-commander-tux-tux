@@ -40,16 +40,24 @@ def format_span(milliseconds: int) -> str:
     return text + (f"{ms:03d}" if ms else "")
 
 
-def clip_name(source: str, start_ms: int, end_ms: int, extension: str) -> str:
-    """Junto al original, con el tramo en el nombre, sin pisar nada que ya exista."""
-    folder, name = os.path.split(source)
-    stem = os.path.splitext(name)[0]
-    base = f"{stem} ({format_span(start_ms)}-{format_span(end_ms)})"
+def _unique(folder: str, base: str, extension: str) -> str:
     candidate, number = os.path.join(folder, f"{base}.{extension}"), 2
     while os.path.exists(candidate):
         candidate = os.path.join(folder, f"{base} {number}.{extension}")
         number += 1
     return candidate
+
+
+def clip_name(source: str, start_ms: int, end_ms: int, extension: str, folder: str | None = None) -> str:
+    """Junto al original, o en `folder`, con el tramo en el nombre, sin pisar nada que ya exista."""
+    stem = os.path.splitext(os.path.basename(source))[0]
+    return _unique(folder or os.path.dirname(source), f"{stem} ({format_span(start_ms)}-{format_span(end_ms)})", extension)
+
+
+def joined_name(source: str, count: int, extension: str) -> str:
+    """Varios segmentos unidos en un archivo, junto al original."""
+    stem = os.path.splitext(os.path.basename(source))[0]
+    return _unique(os.path.dirname(source), tr("{stem} ({count} segmentos)", stem=stem, count=count), extension)
 
 
 _MATRICES = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "bt601", "bt2020nc": "bt2020", "bt2020c": "bt2020", "smpte240m": "smpte240m", "fcc": "fcc"}
@@ -76,6 +84,19 @@ def color_matrix(ffprobe: str | None, path: str) -> str:
     return "bt709" if width >= 1280 or height >= 720 else "bt601"
 
 
+def has_audio(ffprobe: str | None, path: str) -> bool:
+    """Si el vídeo tiene sonido. Unir segmentos falla si se pide un sonido que no hay. Sin ffprobe se supone que sí."""
+    if not ffprobe:
+        return True
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        done = subprocess.run([ffprobe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", path],
+                              capture_output=True, timeout=10, creationflags=flags, stdin=subprocess.DEVNULL, check=False)
+        return bool(json.loads(done.stdout or b"{}").get("streams"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return True
+
+
 def _orientation_filters(options: ClipOptions) -> list[str]:
     """Lo mismo que se ve en el visor: primero el volteo y después el giro, en el sentido de las agujas del reloj."""
     filters = []
@@ -87,6 +108,50 @@ def _orientation_filters(options: ClipOptions) -> list[str]:
     return filters
 
 
+def _gif_chain(options: ClipOptions, filters: list[str]) -> str:
+    """Del vídeo al GIF: fotogramas por segundo, giro, tamaño con la matriz de color, y la paleta."""
+    scale = [f"{options.width}:-2"] if options.width else []
+    if options.color_matrix:
+        scale.append(f"in_color_matrix={options.color_matrix}")
+    chain = [f"fps={options.fps}", *filters] + (["scale=" + ":".join(scale + ["flags=lanczos"])] if scale else [])
+    # Un GIF solo tiene 256 colores. Con una paleta para todo el trozo, los degradados salen en bandas; con una por fotograma,
+    # cada uno usa los suyos. El tramado ordenado fino (bayer 3) disimula lo que falte sin llenar la imagen de puntos sueltos.
+    if options.palette_per_frame:
+        palette = "palettegen=stats_mode=single:reserve_transparent=0[p];[b][p]paletteuse=new=1:dither=bayer:bayer_scale=3"
+    else:
+        palette = "palettegen=stats_mode=full:reserve_transparent=0[p];[b][p]paletteuse=dither=bayer:bayer_scale=3"
+    return ",".join(chain) + ",split[a][b];[a]" + palette
+
+
+def _video_codecs(extension: str) -> list[str]:
+    if extension == "webm":
+        return ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k"]
+    return ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]
+
+
+def segments_args(ffmpeg: str, source: str, target: str, ranges: list[tuple[int, int]], options: ClipOptions, audio: bool = True) -> list[str]:
+    """Varios segmentos, uno tras otro, en un solo archivo. Cada uno es una entrada que empieza en su sitio: así FFmpeg salta
+    directamente a cada uno en lugar de decodificar todo el vídeo. Con uno solo, es `clip_args`."""
+    if len(ranges) == 1:
+        return clip_args(ffmpeg, source, target, *ranges[0], options)
+    args = [ffmpeg, "-hide_banner", "-nostdin", "-y"]
+    for start, end in ranges:
+        args += ["-ss", f"{start / 1000:.3f}", "-t", f"{max(1, end - start) / 1000:.3f}", "-i", source]
+    args += ["-map_metadata", "-1", "-progress", "pipe:1", "-nostats"]
+    sound = audio and not options.mute and options.kind != "gif"
+    inputs = "".join(f"[{i}:v:0]" + (f"[{i}:a:0]" if sound else "") for i in range(len(ranges)))
+    graph = f"{inputs}concat=n={len(ranges)}:v=1:a={int(sound)}[cv]" + ("[ca]" if sound else "")
+    filters = _orientation_filters(options)
+    if options.kind == "gif":
+        return args + ["-filter_complex", graph + ";[cv]" + _gif_chain(options, filters), "-an", "-loop", "0", target]
+    graph += f";[cv]{','.join(filters) or 'null'}[v]"
+    extension = os.path.splitext(target)[1].lstrip(".").lower()
+    args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[ca]"] if sound else ["-an"]) + _video_codecs(extension)
+    if extension in ("mp4", "mov"):
+        args += ["-movflags", "+faststart"]
+    return args + [target]
+
+
 def clip_args(ffmpeg: str, source: str, target: str, start_ms: int, end_ms: int, options: ClipOptions) -> list[str]:
     """La orden de FFmpeg. `-ss` antes de la entrada salta sin decodificar lo de antes y, al recodificar, corta en el fotograma exacto."""
     duration = max(1, end_ms - start_ms)
@@ -94,30 +159,14 @@ def clip_args(ffmpeg: str, source: str, target: str, start_ms: int, end_ms: int,
             "-map_metadata", "-1", "-progress", "pipe:1", "-nostats"]
     filters = _orientation_filters(options)
     if options.kind == "gif":
-        scale = [f"{options.width}:-2"] if options.width else []
-        if options.color_matrix:
-            scale.append(f"in_color_matrix={options.color_matrix}")
-        if scale:
-            filters.append("scale=" + ":".join(scale + ["flags=lanczos"]))
-        filters.insert(0, f"fps={options.fps}")
-        # Un GIF solo tiene 256 colores. Con una paleta para todo el trozo, los degradados salen en bandas; con una por fotograma,
-        # cada uno usa los suyos. El tramado ordenado fino (bayer 3) disimula lo que falte sin llenar la imagen de puntos sueltos.
-        if options.palette_per_frame:
-            palette = "palettegen=stats_mode=single:reserve_transparent=0[p];[b][p]paletteuse=new=1:dither=bayer:bayer_scale=3"
-        else:
-            palette = "palettegen=stats_mode=full:reserve_transparent=0[p];[b][p]paletteuse=dither=bayer:bayer_scale=3"
-        graph = ",".join(filters) + ",split[a][b];[a]" + palette
-        return args + ["-filter_complex", graph, "-an", "-loop", "0", target]
+        return args + ["-filter_complex", _gif_chain(options, filters), "-an", "-loop", "0", target]
     extension = os.path.splitext(target)[1].lstrip(".").lower()
     if options.fast and not filters:
         args += ["-map", "0:v:0?", "-map", "0:a?", "-c", "copy"]
     else:
         if filters:
             args += ["-vf", ",".join(filters)]
-        if extension == "webm":
-            args += ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k"]
-        else:
-            args += ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]
+        args += _video_codecs(extension)
     if options.mute:
         args.append("-an")
     if extension in ("mp4", "mov"):

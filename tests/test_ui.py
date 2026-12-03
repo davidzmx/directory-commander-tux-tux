@@ -303,7 +303,7 @@ def test_extract_here_leaves_the_contents_as_they_are(window, tree):
     assert wait_until(lambda: "suelto.zip" in names(window.source))
     select(window.source, "suelto.zip")
     window.run_command("Extract HERE SUBFOLDER=no")
-    assert wait_until(lambda: (left / "dentro" / "dos.txt").exists())
+    assert wait_until(lambda: (left / "dentro" / "dos.txt").exists() and (left / "uno.txt").exists())  # salen de uno en uno
     assert (left / "uno.txt").read_text() == "1"
     assert not (left / "suelto").exists()
 
@@ -3854,7 +3854,7 @@ def test_preferences_pages_roundtrip(app):
                               "same_size": True, "same_size_mode": "fixed", "fixed_size": 77, "selected_click": "previous",
                               "drag_delay_ms": 300, "vertical_auto_width": True, "show_index": True, "shrink": True}}
     dialog = PreferencesDialog(config)
-    assert dialog.pages.count() == 23  # con la de SFTP, la de compartir, la de colores por carpeta, General en cinco y la de otros programas
+    assert dialog.pages.count() == 24  # con la de SFTP, la de compartir, la de colores por carpeta, la de atajos, General en cinco y la de otros programas
     dialog.apply_to(config)
     assert config["folder_tabs"] == {**tab_settings.DEFAULTS, **config["folder_tabs"]}
     saved = config["folder_tabs"]

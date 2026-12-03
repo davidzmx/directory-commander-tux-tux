@@ -13,7 +13,8 @@ from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider,
                                QStackedWidget, QStyle, QToolButton, QVBoxLayout, QWidget)
 
-from ..core import bar_buttons
+from ..core import bar_buttons, segments as marks
+from ..core.segments import Segment
 from ..core.media_info import VIDEO_EXTENSIONS, read_media_info
 from . import theme
 from .icons import themed
@@ -25,7 +26,6 @@ DEFAULT_FRAME_US = 40000
 NO_FRAME_STEP_EXTENSIONS = {"ts", "m2ts", "wmv"}
 STEP_TIMEOUT_MS = 1500  # si no llega fotograma (final del vídeo), no se queda esperando para siempre
 LOOP_CHECK_MS = 15  # repitiendo un segmento: cada cuánto se mira si ya llegó a su fin, que la posición del reproductor llega a saltos
-MIN_SEGMENT_MS = 40  # un segmento más corto que un fotograma no se puede repetir
 
 
 def format_position(milliseconds: int) -> str:
@@ -69,9 +69,10 @@ class ClickSlider(QSlider):
 
 class SeekSlider(ClickSlider):
     """Barra de progreso con el tiempo escrito encima: transcurrido a la izquierda; restante y total a la derecha.
-    Con un segmento marcado, se ve su tramo entre dos líneas."""
+    Los segmentos marcados se ven como tramos entre dos líneas; los que no están elegidos, más tenues."""
 
-    segment: tuple[int, int] | None = None
+    segments: list[Segment] = []
+    pending: int | None = None  # el inicio de un segmento que aún no tiene fin
 
     def _x_of(self, area: QRect, value: int) -> int:
         return area.left() + round(area.width() * (value - self.minimum()) / (self.maximum() - self.minimum()))
@@ -92,20 +93,30 @@ class SeekSlider(ClickSlider):
         painter.fillRect(area, QColor(colors.field))
         if self.maximum() > self.minimum():
             position = self._x_of(area, self.value())
-            if self.segment is None:
+            if not self.segments:
                 painter.fillRect(QRect(area.left(), area.top(), position - area.left(), area.height()), QColor(colors.accent))
             else:
-                # Con un segmento, lo reproducido se cuenta desde su inicio: colorear desde el principio del vídeo no diría nada del bucle.
-                start, end = (self._x_of(area, value) for value in self.segment)
-                band = QColor(colors.text)
-                band.setAlpha(45)
-                painter.fillRect(QRect(start, area.top(), max(1, end - start), area.height()), band)
-                if position > start:
-                    painter.fillRect(QRect(start, area.top(), min(position, end) - start, area.height()), QColor(colors.accent))
-                for x in (start, end - 2):
-                    painter.fillRect(QRect(x, area.top() - 1, 3, area.height() + 2), QColor(colors.text))
-                if not start <= position <= end:  # fuera del segmento, al menos se ve dónde está
+                # Con segmentos, lo reproducido se cuenta desde el inicio del segmento en que se está: colorear desde el principio
+                # del vídeo no diría nada del bucle.
+                inside = False
+                for segment in self.segments:
+                    start, end = self._x_of(area, segment.start), self._x_of(area, segment.end)
+                    line = QColor(colors.text)
+                    band = QColor(colors.text)
+                    band.setAlpha(45 if segment.chosen else 15)
+                    line.setAlpha(255 if segment.chosen else 110)
+                    painter.fillRect(QRect(start, area.top(), max(1, end - start), area.height()), band)
+                    if segment.start <= self.value() <= segment.end:
+                        inside = True
+                        painter.fillRect(QRect(start, area.top(), position - start, area.height()), QColor(colors.accent))
+                    for x in (start, end - 2):
+                        painter.fillRect(QRect(x, area.top() - 1, 3, area.height() + 2), line)
+                if not inside:  # fuera de los segmentos, al menos se ve dónde está
                     painter.fillRect(QRect(position - 1, area.top(), 2, area.height()), QColor(colors.accent))
+            if self.pending is not None:  # un inicio sin fin: una línea con una muesca hacia la derecha
+                x = self._x_of(area, self.pending)
+                painter.fillRect(QRect(x, area.top() - 1, 3, area.height() + 2), QColor(colors.accent))
+                painter.fillRect(QRect(x, area.top() - 1, 7, 3), QColor(colors.accent))
         painter.setPen(QColor(colors.border))
         painter.drawRect(area)
         painter.setPen(QColor(colors.text))
@@ -259,8 +270,9 @@ class MediaPlayer(QWidget):
         self._playback_rate: float = 1.0
         self._step_timer = QTimer(self, singleShot=True, interval=STEP_TIMEOUT_MS)
         self._step_timer.timeout.connect(self._finish_steps)
-        # Segmento entre dos marcas, en milisegundos, que puede repetirse en bucle.
-        self.segment: tuple[int, int] | None = None
+        # Segmentos entre dos marcas, en milisegundos. Los elegidos pueden repetirse en bucle, uno tras otro.
+        self.segments: list[Segment] = []
+        self.pending_start: int | None = None
         self.loop_segment = False
         self._loop_timer = QTimer(self, interval=LOOP_CHECK_MS)
         self._loop_timer.timeout.connect(lambda: self._keep_in_segment(self.player.position()))
@@ -636,7 +648,7 @@ class MediaPlayer(QWidget):
         self.cover.clear()
         self.caption.clear()
         self.seek.setRange(0, 0)
-        self.set_segment(None)  # era del archivo anterior
+        self.clear_segments()  # eran del archivo anterior
         self.video.reset_transform()
         self.orientationChanged.emit()
 
@@ -681,61 +693,106 @@ class MediaPlayer(QWidget):
             self.seek.setValue(position)
         self._keep_in_segment(position)
 
-    # ---------------------------------------------------------------- segmento
-    def set_segment(self, start: int | None, end: int | None = None) -> None:
-        """Marca el tramo entre `start` y `end`, en el orden que sea. Sin `start`, lo quita."""
-        if start is None or end is None or abs(end - start) < MIN_SEGMENT_MS:
-            self.segment = None
+    # ---------------------------------------------------------------- segmentos
+    def _segments_changed(self) -> None:
+        if not marks.chosen(self.segments):
             self.loop_segment = False
-        else:
-            self.segment = (min(start, end), max(start, end))
-        self.seek.segment = self.segment
+        self.seek.segments = list(self.segments)
+        self.seek.pending = self.pending_start
         self.seek.update()
         self._update_loop_timer()
         self.segmentChanged.emit()
 
+    def set_segments(self, ranges) -> None:
+        """Los segmentos, de una vez: pares (inicio, fin) en cualquier orden. Sin ninguno, se quitan todos."""
+        result: list[Segment] = []
+        for start, end in ranges:
+            result = marks.add(result, start, end)
+        self.segments, self.pending_start = result, None
+        self._segments_changed()
+
+    def clear_segments(self) -> None:
+        self.set_segments([])
+
     def mark_segment_start(self) -> None:
-        """El inicio, donde se está. Sin fin marcado, o si quedaría antes, el segmento llega hasta el final del vídeo."""
-        position, duration = self.player.position(), self.player.duration()
-        end = self.segment[1] if self.segment is not None and self.segment[1] > position else duration
-        self.loop_segment = True
-        self.set_segment(position, end)
+        """Empieza un segmento donde se está. Se cierra con el fin; mientras, se ve su inicio en la barra."""
+        self.pending_start = self.player.position()
+        self._segments_changed()
 
     def mark_segment_end(self) -> None:
-        """El fin, donde se está. Sin inicio marcado, o si quedaría después, el segmento empieza al principio."""
+        """Cierra el segmento donde se está. Sin inicio marcado, empieza tras el segmento anterior o al principio del vídeo."""
         position = self.player.position()
-        start = self.segment[0] if self.segment is not None and self.segment[0] < position else 0
-        self.loop_segment = True
-        self.set_segment(start, position)
-        if self.segment is not None and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.setPosition(self.segment[0])  # se oye el bucle en cuanto se cierra
+        start = self.pending_start if self.pending_start is not None and self.pending_start != position else marks.start_before(self.segments, position)
+        before = len(self.segments)
+        self.segments = marks.add(self.segments, start, position)
+        self.pending_start = None
+        added = marks.at(self.segments, min(start, position))
+        if added is not None and (len(self.segments) != before or self.segments[added].chosen):
+            self.loop_segment = True
+            if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self.player.setPosition(self.segments[added].start)  # se oye el bucle en cuanto se cierra
+        self._segments_changed()
+
+    def remove_segment(self, index: int) -> None:
+        if 0 <= index < len(self.segments):
+            del self.segments[index]
+            self._segments_changed()
+
+    def remove_current_segment(self) -> None:
+        """El segmento en que se está; si no se está en ninguno, el último que se pasó."""
+        position = self.player.position()
+        index = marks.at(self.segments, position)
+        if index is None:
+            index = max((i for i, segment in enumerate(self.segments) if segment.end <= position), default=None)
+        if index is not None:
+            self.remove_segment(index)
+        elif self.pending_start is not None:
+            self.pending_start = None
+            self._segments_changed()
+
+    def set_segment_chosen(self, index: int, chosen: bool) -> None:
+        if 0 <= index < len(self.segments) and self.segments[index].chosen != chosen:
+            self.segments[index].chosen = chosen
+            self._segments_changed()
+
+    def go_to_segment(self, delta: int) -> None:
+        """Al inicio del segmento siguiente o anterior al que se está, dando la vuelta."""
+        if not self.segments:
+            return
+        position = self.player.position()
+        current = marks.at(self.segments, position)
+        if current is None:
+            following = next((i for i, segment in enumerate(self.segments) if segment.start > position), len(self.segments))
+            current = following - 1 if delta > 0 else following
+        self.player.setPosition(self.segments[(current + delta) % len(self.segments)].start)
 
     def set_loop_segment(self, loop: bool) -> None:
-        self.loop_segment = loop and self.segment is not None
+        self.loop_segment = loop and bool(marks.chosen(self.segments))
         self._update_loop_timer()
         self.segmentChanged.emit()
-        if self.loop_segment and not self.segment[0] <= self.player.position() < self.segment[1]:
-            self.player.setPosition(self.segment[0])
+        jump = marks.next_jump(self.segments, self.player.position()) if self.loop_segment else None
+        if jump is not None:
+            self.player.setPosition(jump)
 
     def _update_loop_timer(self) -> None:
         playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-        if playing and self.loop_segment and self.segment is not None:
+        if playing and self.loop_segment and self.segments:
             self._loop_timer.start()
         else:
             self._loop_timer.stop()
 
     def _keep_in_segment(self, position: int) -> None:
-        if self.loop_segment and self.segment is not None and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            start, end = self.segment
-            if position >= end:
-                self.player.setPosition(start)
+        if self.loop_segment and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            jump = marks.next_jump(self.segments, position)
+            if jump is not None:
+                self.player.setPosition(jump)
 
     def _duration_changed(self, duration: int) -> None:
         self.seek.setRange(0, duration)
 
     def _status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.loop_segment and self.segment is not None:
-            self.player.setPosition(self.segment[0])  # un segmento que llega hasta el final: el vídeo se detendría
+        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.loop_segment and marks.chosen(self.segments):
+            self.player.setPosition(marks.chosen(self.segments)[0][0])  # un segmento que llega hasta el final: el vídeo se detendría
             self.player.play()
             return
         if self._resume_at and status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):

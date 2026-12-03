@@ -120,14 +120,18 @@ def test_listing_and_reading_a_folder(server):
     write(on_server(server, "docs/informe final.pdf"), b"x" * 1234)
     os.makedirs(on_server(server, "docs/sub"))
     write(on_server(server, "docs/.oculto"))
-    os.symlink("informe final.pdf", on_server(server, "docs/atajo"))
+    try:
+        os.symlink("informe final.pdf", on_server(server, "docs/atajo"))
+        link = {"atajo"}
+    except OSError:  # en Windows, crear un enlace pide ser administrador o el modo de desarrollador: sin él, lo demás se prueba igual
+        link = set()
     connection = connect(server)
     assert connection.home == "/" and connection.start_path() == f"ftp://{USER}@127.0.0.1:{server.port}/"
     folder = remote.make_path(connection.server, "/docs")
     entries = {entry.name: entry for entry in remote.list_remote(folder, show_hidden=True)}
-    assert set(entries) == {"informe final.pdf", "sub", ".oculto", "atajo"}
+    assert set(entries) == {"informe final.pdf", "sub", ".oculto"} | link
     assert entries["informe final.pdf"].size == 1234 and not entries["informe final.pdf"].is_dir
-    assert entries["sub"].is_dir and entries["atajo"].is_link and not entries["atajo"].is_dir
+    assert entries["sub"].is_dir and all(entries[name].is_link and not entries[name].is_dir for name in link)
     assert abs(entries["informe final.pdf"].mtime - os.path.getmtime(on_server(server, "docs/informe final.pdf"))) < 61
     assert ".oculto" not in {entry.name for entry in remote.list_remote(folder)}
     found = remote.stat_entry(remote.join(folder, "sub"))

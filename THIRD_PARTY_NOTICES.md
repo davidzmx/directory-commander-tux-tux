@@ -17,6 +17,9 @@ El código de este repositorio se publica bajo la licencia MIT (archivo `LICENSE
 | [keyring](https://github.com/jaraco/keyring), para guardar las contraseñas SFTP en el llavero del sistema, con jaraco.classes, jaraco.context, jaraco.functools y more-itertools | MIT | https://github.com/jaraco/keyring |
 | [pywin32-ctypes](https://github.com/enthought/pywin32-ctypes), que usa keyring (solo en Windows) | BSD-3-Clause | https://github.com/enthought/pywin32-ctypes |
 | [SecretStorage](https://github.com/mitya57/secretstorage) y [jeepney](https://gitlab.com/takluyver/jeepney), que usa keyring (solo en Linux) | BSD-3-Clause y MIT | https://github.com/mitya57/secretstorage |
+| [pyftpdlib](https://github.com/giampaolo/pyftpdlib), para compartir carpetas por FTP, con [pyasyncore](https://github.com/simonrob/pyasyncore) y [pyasynchat](https://github.com/simonrob/pyasynchat) | MIT; PSF-2.0 | https://github.com/giampaolo/pyftpdlib |
+| [pypdfium2](https://github.com/pypdfium2-team/pypdfium2), para las miniaturas y la vista previa de los PDF | Apache-2.0 o BSD-3-Clause | https://github.com/pypdfium2-team/pypdfium2 |
+| [PDFium](https://pdfium.googlesource.com/pdfium/), incluido con pypdfium2, con FreeType, HarfBuzz, ICU, libjpeg-turbo, OpenJPEG, libpng, libtiff, Little CMS, zlib y Abseil | BSD-3-Clause; cada biblioteca, la suya (sus textos, en la carpeta `licenses/pypdfium2` de los paquetes) | https://pdfium.googlesource.com/pdfium/ |
 | [OpenSSL](https://www.openssl.org/), incluido con Python y Qt | Apache-2.0 | https://github.com/openssl/openssl |
 | [Mesa](https://www.mesa3d.org/) (`opengl32sw.dll`, solo en Windows) | MIT | https://gitlab.freedesktop.org/mesa/mesa |
 | Microsoft Visual C++ Runtime (solo en Windows) | Licencia de redistribución de Microsoft | — |

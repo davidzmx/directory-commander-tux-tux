@@ -134,8 +134,9 @@ def test_metadata_columns_are_hidden_until_chosen_and_then_fill_in(window, tree,
     window.run_command("Set COLUMNS=size,dimensions,duration,taken,camera,artist,title")
     assert shown_columns(view) == {"size", "dimensions", "duration", "taken", "camera", "artist", "title"}
     assert wait_until(lambda: cell(view, "grande.jpg", "dimensions") == "300 × 200" and cell(view, "larga.mp3", "artist") == "Banda")
-    assert cell(view, "pequeña.jpg", "camera") == "Apple iPhone 15" and cell(view, "grande.jpg", "taken")
-    assert cell(view, "corta.mp3", "title") == "Corta" and cell(view, "notas.txt", "duration") == ""
+    # Cada archivo se lee por su lado: hay que esperar a cada dato, no solo al primero que llega.
+    assert wait_until(lambda: cell(view, "pequeña.jpg", "camera") == "Apple iPhone 15" and cell(view, "grande.jpg", "taken"))
+    assert wait_until(lambda: cell(view, "corta.mp3", "title") == "Corta") and cell(view, "notas.txt", "duration") == ""
     assert window.config["folder_views"][folder]["columns"] == ["size", "dimensions", "duration", "taken", "camera", "artist", "title"]
     model = view.model
     alignment = model.data(model.index(0, COLUMN_INDEX["duration"]), Qt.ItemDataRole.TextAlignmentRole)

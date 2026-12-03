@@ -1,30 +1,37 @@
-"""Exportar el segmento marcado en el visor de vídeo como un vídeo nuevo o como un GIF animado."""
+"""Exportar los segmentos marcados en el visor de vídeo como un vídeo nuevo o como un GIF animado: unidos en un archivo, o uno por segmento."""
 from __future__ import annotations
 
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QProgressDialog, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QMessageBox, QProgressDialog, QPushButton, QRadioButton, QSpinBox, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
 from ..core import media_info
 from ..core.fsops import Cancelled
 from ..core.i18n import tr
-from ..core.video_clip import GIF_FPS, GIF_WIDTH, VIDEO_FORMATS, ClipOptions, clip_args, clip_name, color_matrix, export_clip
+from ..core.segments import format_length
+from ..core.video_clip import (GIF_FPS, GIF_WIDTH, VIDEO_FORMATS, ClipOptions, clip_args, clip_name, color_matrix, export_clip, has_audio,
+                               joined_name, segments_args)
 from .background import run_bg
 from .media_player import format_position
 
 
 class ClipExportDialog(QDialog):
-    """Qué se guarda y dónde. El nombre propuesto va junto al original, con el tramo en el nombre."""
+    """Qué se guarda y dónde. El nombre propuesto va junto al original, con el tramo o el número de segmentos en el nombre."""
 
-    def __init__(self, source: str, start_ms: int, end_ms: int, oriented: bool, parent=None) -> None:
+    def __init__(self, source: str, ranges: list[tuple[int, int]], oriented: bool, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle(tr("Exportar el segmento"))
-        self.source, self.start_ms, self.end_ms = source, start_ms, end_ms
-        seconds = (end_ms - start_ms) / 1000
-        summary = QLabel(tr("Desde {start} hasta {end} ({seconds:.1f} s)", start=format_position(start_ms), end=format_position(end_ms), seconds=seconds))
+        self.setWindowTitle(tr("Exportar los segmentos") if len(ranges) > 1 else tr("Exportar el segmento"))
+        self.source, self.ranges = source, list(ranges)
+        total = format_length(sum(end - start for start, end in self.ranges))
+        if len(self.ranges) == 1:
+            start, end = self.ranges[0]
+            summary = QLabel(tr("Desde {start} hasta {end} ({length})", start=format_position(start), end=format_position(end), length=total))
+        else:
+            summary = QLabel(tr("{count} segmentos, {length} en total", count=len(self.ranges), length=total))
+            summary.setToolTip("\n".join(f"{format_position(start)} – {format_position(end)}" for start, end in self.ranges))
 
         self.format = QComboBox()
         for extension in VIDEO_FORMATS:
@@ -32,6 +39,16 @@ class ClipExportDialog(QDialog):
         self.format.addItem(tr("GIF animado"), "gif")
         own = os.path.splitext(source)[1].lstrip(".").lower()
         self.format.setCurrentIndex(max(0, self.format.findData(own if own in VIDEO_FORMATS else "mp4")))
+
+        # Con varios: unidos uno tras otro en un archivo, o cada uno en el suyo.
+        self.joined = QRadioButton(tr("Unidos, uno tras otro, en un solo archivo"))
+        self.separate = QRadioButton(tr("Un archivo por cada segmento"))
+        self.joined.setChecked(True)
+        self._how = QButtonGroup(self)
+        for button in (self.joined, self.separate):
+            self._how.addButton(button)
+            button.setVisible(len(self.ranges) > 1)
+            button.toggled.connect(self._format_changed)
 
         self.fast = QCheckBox(tr("Copiar sin recodificar: mucho más rápido, pero el corte cae en el fotograma clave más cercano"))
         self.mute = QCheckBox(tr("Sin sonido"))
@@ -58,6 +75,7 @@ class ClipExportDialog(QDialog):
         gif_form.addRow(tr("Ancho:"), self.gif_width)
         gif_form.addRow(self.per_frame)
 
+        self.where = QLabel()
         self.target = QLineEdit()
         self._proposed = ""
         browse = QPushButton(tr("Examinar…"))
@@ -72,14 +90,16 @@ class ClipExportDialog(QDialog):
         buttons.rejected.connect(self.reject)
 
         form = QFormLayout()
-        form.addRow(tr("Segmento:"), summary)
+        form.addRow(tr("Segmentos:") if len(self.ranges) > 1 else tr("Segmento:"), summary)
         form.addRow(tr("Formato:"), self.format)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.joined)
+        layout.addWidget(self.separate)
         layout.addWidget(self.video_options)
         layout.addWidget(self.gif_options)
         layout.addWidget(self.oriented)
-        layout.addWidget(QLabel(tr("Guardar en:")))
+        layout.addWidget(self.where)
         layout.addLayout(target_row)
         layout.addWidget(buttons)
         self.format.currentIndexChanged.connect(self._format_changed)
@@ -89,24 +109,43 @@ class ClipExportDialog(QDialog):
     def extension(self) -> str:
         return self.format.currentData()
 
-    def _format_changed(self) -> None:
+    @property
+    def one_per_segment(self) -> bool:
+        """Cada segmento en su archivo: entonces el destino es una carpeta."""
+        return len(self.ranges) > 1 and self.separate.isChecked()
+
+    def _proposal(self) -> str:
+        if self.one_per_segment:
+            return os.path.dirname(self.source)
+        if len(self.ranges) == 1:
+            return clip_name(self.source, *self.ranges[0], self.extension)
+        return joined_name(self.source, len(self.ranges), self.extension)
+
+    def _format_changed(self, *_args) -> None:
         gif = self.extension == "gif"
         self.video_options.setVisible(not gif)
         self.gif_options.setVisible(gif)
+        self.where.setText(tr("Guardar en la carpeta:") if self.one_per_segment else tr("Guardar en:"))
         current = self.target.text()
-        if not current or current == self._proposed:  # lo que haya escrito el usuario no se toca
-            self._proposed = clip_name(self.source, self.start_ms, self.end_ms, self.extension)
+        if not current or current == self._proposed or self.one_per_segment or os.path.isdir(current):
+            self._proposed = self._proposal()  # lo que haya escrito el usuario no se toca, salvo al pasar de carpeta a archivo
             self.target.setText(self._proposed)
         else:
             self.target.setText(os.path.splitext(current)[0] + "." + self.extension)
         self._update()
 
     def _update(self) -> None:
-        # Copiar sin recodificar no puede girar la imagen.
-        self.fast.setEnabled(not self.oriented.isChecked())
+        # Copiar sin recodificar no puede girar la imagen, ni unir segmentos cortados en el fotograma exacto.
+        joining = len(self.ranges) > 1 and not self.one_per_segment
+        self.fast.setEnabled(not self.oriented.isChecked() and not joining)
         self.adjustSize()
 
     def _browse(self) -> None:
+        if self.one_per_segment:
+            folder = QFileDialog.getExistingDirectory(self, tr("Exportar los segmentos"), self.target.text())
+            if folder:
+                self.target.setText(os.path.normpath(folder))
+            return
         pattern = f"*.{self.extension}"
         target, _filter = QFileDialog.getSaveFileName(self, tr("Exportar el segmento"), self.target.text(), f"{self.format.currentText()} ({pattern})")
         if target:
@@ -116,6 +155,12 @@ class ClipExportDialog(QDialog):
         target = self.target.text().strip()
         if not target or not os.path.isabs(target):
             QMessageBox.warning(self, APP_NAME, tr("Indica la ruta completa del archivo que se va a crear."))
+            return
+        if self.one_per_segment:
+            if not os.path.isdir(target):
+                QMessageBox.warning(self, APP_NAME, tr("No existe la carpeta {folder}", folder=target))
+                return
+            self.accept()  # cada archivo lleva su tramo en el nombre y no pisa nada
             return
         if os.path.normcase(os.path.abspath(target)) == os.path.normcase(os.path.abspath(self.source)):
             QMessageBox.warning(self, APP_NAME, tr("El segmento no puede guardarse sobre el propio vídeo."))
@@ -136,32 +181,67 @@ class ClipExportDialog(QDialog):
                            rotation=rotation if oriented else 0, flip_h=flip_h and oriented, flip_v=flip_v and oriented)
 
 
-def run_export(parent, ffmpeg: str, source: str, target: str, start_ms: int, end_ms: int, options: ClipOptions, on_saved) -> None:
-    """En segundo plano, con una ventana de progreso que permite cancelar. `on_saved(target)` al terminar bien."""
-    duration = end_ms - start_ms
-    progress = QProgressDialog(tr("Exportando {basename}…", basename=os.path.basename(target)), tr("Cancelar"), 0, duration, parent)
-    progress.setWindowTitle(tr("Exportar el segmento"))
+class _Offset:
+    """El progreso de un archivo de varios, contado sobre el total: el segundo empieza donde acabó el primero."""
+
+    def __init__(self, sink, offset: int, total: int) -> None:
+        self._sink, self._offset, self._total = sink, offset, total
+
+    def check(self) -> None:
+        self._sink.check()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._sink.is_cancelled
+
+    def report(self, done: int, _total: int, name: str) -> None:
+        self._sink.report(self._offset + done, self._total, name)
+
+
+def export_segments(ffmpeg: str, source: str, target: str, ranges: list[tuple[int, int]], options: ClipOptions,
+                    one_per_segment: bool = False, extension: str = "", sink=None) -> list[str]:
+    """Lo que hace la exportación, sin interfaz: unidos en `target`, o uno por segmento en la carpeta `target`, con la extensión
+    `extension` (de serie, la del original). Devuelve lo creado."""
+    ffprobe = media_info.find_tool("ffprobe", os.path.dirname(ffmpeg)) if os.path.isabs(ffmpeg) else None
+    if options.kind == "gif":
+        options.color_matrix = color_matrix(ffprobe, source)
+    total = sum(end - start for start, end in ranges)
+    if not one_per_segment:
+        audio = len(ranges) == 1 or options.kind == "gif" or options.mute or has_audio(ffprobe, source)
+        return [export_clip(segments_args(ffmpeg, source, target, ranges, options, audio), total, sink)]
+    created, done = [], 0
+    extension = "gif" if options.kind == "gif" else extension or os.path.splitext(source)[1].lstrip(".").lower()
+    for start, end in ranges:
+        path = clip_name(source, start, end, extension, folder=target)
+        step = _Offset(sink, done, total) if sink is not None else None
+        created.append(export_clip(clip_args(ffmpeg, source, path, start, end, options), end - start, step))
+        done += end - start
+    return created
+
+
+def run_export(parent, ffmpeg: str, source: str, target: str, ranges: list[tuple[int, int]], options: ClipOptions, on_saved,
+               one_per_segment: bool = False, extension: str = "") -> None:
+    """En segundo plano, con una ventana de progreso que permite cancelar. `on_saved(lista de archivos)` al terminar bien.
+    Si se cancela a mitad de varios archivos, los ya terminados se quedan."""
+    total = sum(end - start for start, end in ranges)
+    shown = os.path.basename(target) if not one_per_segment else tr("{count} archivos", count=len(ranges))
+    progress = QProgressDialog(tr("Exportando {basename}…", basename=shown), tr("Cancelar"), 0, total, parent)
+    progress.setWindowTitle(tr("Exportar los segmentos") if len(ranges) > 1 else tr("Exportar el segmento"))
     progress.setWindowModality(Qt.WindowModality.WindowModal)
     progress.setMinimumDuration(0)
     progress.setValue(0)
-    ffprobe = media_info.find_tool("ffprobe", os.path.dirname(ffmpeg)) if os.path.isabs(ffmpeg) else None
 
-    def work(sink):
-        if options.kind == "gif":
-            options.color_matrix = color_matrix(ffprobe, source)
-        return export_clip(clip_args(ffmpeg, source, target, start_ms, end_ms, options), duration, sink)
-
-    def done(path: str) -> None:
+    def done(paths: list[str]) -> None:
         progress.close()
-        on_saved(path)
+        on_saved(paths)
 
     def failed(exc) -> None:
         progress.close()
         if not isinstance(exc, Cancelled):
             QMessageBox.warning(parent, APP_NAME, tr("No se pudo exportar el segmento: {exc}", exc=exc))
 
-    call = run_bg(work, done, failed,
-                  lambda value: progress.setValue(min(duration, value[0])) if progress.isVisible() else None)
+    call = run_bg(lambda sink: export_segments(ffmpeg, source, target, ranges, options, one_per_segment, extension, sink), done, failed,
+                  lambda value: progress.setValue(min(total, value[0])) if progress.isVisible() else None)
     progress.canceled.connect(call.cancel)
     parent._clip_export = (call, progress)  # que no se destruyan mientras trabaja
 

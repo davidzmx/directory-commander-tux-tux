@@ -9,11 +9,12 @@ import os
 from PySide6.QtCore import QByteArray, QEvent, QPoint, Qt
 from PySide6.QtGui import QAction, QActionGroup, QTransform
 from PySide6.QtMultimedia import QMediaPlayer, QtVideo, QVideoFrame
-from PySide6.QtWidgets import (QFileDialog, QFrame, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QToolBar,
+from PySide6.QtWidgets import (QDockWidget, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+                               QPushButton, QStackedWidget, QToolBar,
                                QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
-from ..core import ai_metadata, bar_buttons
+from ..core import ai_metadata, bar_buttons, segments as marks
 from ..core.listing import format_size
 from . import image_ops, theme
 from .ai_prompt_dock import AIPromptDock
@@ -27,7 +28,10 @@ from ..core.i18n import tr
 
 SEEK_STEP_MS = 5000
 # Sin texto aunque los demás lo lleven: se entienden por el icono, y con texto los del segmento ocupaban media barra.
-ICON_ONLY = {"previous", "next", "segment_start", "segment_end", "segment_loop", "export_segment"}
+ICON_ONLY = {"previous", "next", "segment_start", "segment_end", "segment_loop", "export_segment", "segment_list"}
+SEGMENT_MENU = ("segment_start", "segment_end", None, "segment_loop", "segment_prev", "segment_next", None, "segment_remove",
+                "segment_clear", None, "segment_list", "export_segment")
+SEGMENT_ACTIONS = ("segment_loop", "segment_prev", "segment_next", "segment_remove", "segment_clear", "export_segment")  # solo con segmentos
 
 
 def _tenths(milliseconds: int) -> str:
@@ -35,10 +39,91 @@ def _tenths(milliseconds: int) -> str:
     return f"{format_position(milliseconds)}.{milliseconds % 1000 // 100}"
 
 
+class SegmentsDock(QDockWidget):
+    """La lista de los segmentos marcados. La casilla elige cuáles se repiten y se exportan; doble clic va a su inicio."""
+
+    def __init__(self, media: MediaPlayer, parent=None) -> None:
+        super().__init__(tr("Segmentos"), parent)
+        self.setObjectName("segmentsDock")
+        self.media = media
+        self._filling = False
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.list.itemChanged.connect(self._item_changed)
+        self.list.itemActivated.connect(lambda item: media.player.setPosition(media.segments[self.list.row(item)].start))
+        self.list.installEventFilter(self)
+        self.remove_button = QPushButton(themed("delete"), tr("Quitar"))
+        self.remove_button.setToolTip(tr("Quitar los segmentos seleccionados en la lista (Supr)"))
+        self.remove_button.clicked.connect(self.remove_selected)
+        self.clear_button = QPushButton(tr("Quitar todos"))
+        self.clear_button.clicked.connect(media.clear_segments)
+        self.export_button = QPushButton(themed("exportclip"), tr("Exportar…"))
+        self.total = QLabel()
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        for button in (self.remove_button, self.clear_button):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        buttons.addWidget(self.export_button)
+        content = QWidget()
+        column = QVBoxLayout(content)
+        column.setContentsMargins(6, 4, 6, 6)
+        column.addWidget(self.list, 1)
+        column.addWidget(self.total)
+        column.addLayout(buttons)
+        self.setWidget(content)
+        media.segmentChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self) -> None:
+        segments = self.media.segments
+        self._filling = True
+        try:
+            while self.list.count() > len(segments):
+                self.list.takeItem(self.list.count() - 1)
+            for row, segment in enumerate(segments):
+                item = self.list.item(row)
+                if item is None:
+                    item = QListWidgetItem()
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    self.list.addItem(item)
+                item.setText(f"{row + 1}.  {_tenths(segment.start)} – {_tenths(segment.end)}   ({marks.format_length(segment.duration)})")
+                item.setCheckState(Qt.CheckState.Checked if segment.chosen else Qt.CheckState.Unchecked)
+        finally:
+            self._filling = False
+        chosen = marks.chosen(segments)
+        self.total.setText(tr("{chosen} de {count} elegidos · {length}", chosen=len(chosen), count=len(segments),
+                              length=marks.format_length(sum(end - start for start, end in chosen))) if segments else
+                           tr("Marca el inicio con I y el fin con O; puedes marcar varios"))
+        for button in (self.remove_button, self.clear_button):
+            button.setEnabled(bool(segments))
+        self.export_button.setEnabled(bool(chosen))
+
+    def show_current(self, position: int) -> None:
+        """Marca en la lista el segmento que se está viendo, sin quitarle el foco a nadie."""
+        index = marks.at(self.media.segments, position)
+        if index is not None and self.list.currentRow() != index and not self.list.hasFocus():
+            self.list.setCurrentRow(index)
+
+    def _item_changed(self, item: QListWidgetItem) -> None:
+        if not self._filling:
+            self.media.set_segment_chosen(self.list.row(item), item.checkState() == Qt.CheckState.Checked)
+
+    def remove_selected(self) -> None:
+        for row in sorted((self.list.row(item) for item in self.list.selectedItems()), reverse=True):
+            self.media.remove_segment(row)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.list and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Delete:
+            self.remove_selected()
+            return True
+        return super().eventFilter(watched, event)
+
+
 class VideoViewer(QMainWindow):
     """Un clic en el vídeo o Espacio reproduce o pausa; ← → un fotograma, Mayús + ← → cinco segundos, Re Pág y Av Pág cambian de vídeo,
-    F pantalla completa, Esc cerrar. I y O marcan el inicio y el fin de un segmento que se repite en bucle (B lo activa o no)
-    y que se puede guardar como un vídeo nuevo o un GIF.
+    F pantalla completa, Esc cerrar. I y O marcan el inicio y el fin de un segmento; se pueden marcar varios. Los elegidos se repiten
+    en bucle, uno tras otro (B lo activa o no), y se pueden guardar unidos o cada uno por su lado, como vídeo o GIF.
 
     `host` y `origin` son como en el visor de imágenes."""
 
@@ -89,6 +174,11 @@ class VideoViewer(QMainWindow):
         self.resizeDocks([self.prompt_dock], [420], Qt.Orientation.Horizontal)
         self.prompt_dock.hide()
         self.prompt_dock.visibilityChanged.connect(self._on_prompt_dock_visibility_changed)
+        self.segments_dock = SegmentsDock(self.media, self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.segments_dock)
+        self.segments_dock.hide()
+        self._segments_dock_offered = False  # se abre sola la primera vez que hay más de un segmento; luego, como la deje el usuario
+        self.segments_dock.export_button.clicked.connect(lambda: self.export_segment())
 
         self.actions_by_key: dict[str, QAction] = {}
         self._icons: dict[str, str] = {}
@@ -152,9 +242,13 @@ class VideoViewer(QMainWindow):
         add("save_frame", tr("Guardar fotograma…"), "saveframe", self.save_frame, "Ctrl+S")
         add("segment_start", tr("Marcar el inicio del segmento"), "segmentstart", media.mark_segment_start, "I")
         add("segment_end", tr("Marcar el fin del segmento"), "segmentend", media.mark_segment_end, "O")
-        add("segment_loop", tr("Repetir el segmento"), "segmentloop", lambda: media.set_loop_segment(not media.loop_segment), "B", True)
-        add("segment_clear", tr("Quitar el segmento"), "", lambda: media.set_segment(None), "Shift+I")
-        add("export_segment", tr("Exportar el segmento…"), "exportclip", self.export_segment, "Ctrl+E")
+        add("segment_loop", tr("Repetir los segmentos"), "segmentloop", lambda: media.set_loop_segment(not media.loop_segment), "B", True)
+        add("segment_prev", tr("Segmento anterior"), "", lambda: media.go_to_segment(-1), "[")
+        add("segment_next", tr("Segmento siguiente"), "", lambda: media.go_to_segment(1), "]")
+        add("segment_remove", tr("Quitar el segmento actual"), "", media.remove_current_segment, "Shift+I")
+        add("segment_clear", tr("Quitar todos los segmentos"), "", media.clear_segments)
+        add("segment_list", tr("Lista de segmentos"), "segmentlist", self.toggle_segments_dock, checkable=True)
+        add("export_segment", tr("Exportar los segmentos…"), "exportclip", self.export_segment, "Ctrl+E")
         add("ai_prompt", tr("Info de IA"), "comment", self.toggle_prompt_panel, checkable=True)
         add("fullscreen", tr("Pantalla completa"), "fullscreen", self.toggle_fullscreen, "F11", True)
         add("reveal", tr("Mostrar en el panel"), "folder", self.reveal_current)
@@ -164,7 +258,7 @@ class VideoViewer(QMainWindow):
         self.actions_by_key["save_frame"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setVisible(False)
-        for key in ("segment_loop", "segment_clear", "export_segment"):
+        for key in SEGMENT_ACTIONS:
             self.actions_by_key[key].setEnabled(False)  # hasta que haya un segmento
         self.actions_by_key["repeat"].setChecked(media.repeat_button.isChecked())
         self.actions_by_key["mute"].setChecked(media.mute_button.isChecked())
@@ -205,8 +299,8 @@ class VideoViewer(QMainWindow):
         menu.addAction(by_key["repeat"])
         menu.addAction(by_key["mute"])
         menu.addSeparator()
-        segment_menu = menu.addMenu(themed("segmentloop"), tr("Segmento"))
-        for key in ("segment_start", "segment_end", "segment_loop", "segment_clear", None, "export_segment"):
+        segment_menu = menu.addMenu(themed("segmentloop"), tr("Segmentos"))
+        for key in SEGMENT_MENU:
             segment_menu.addSeparator() if key is None else segment_menu.addAction(by_key[key])
         menu.addSeparator()
         menu.addAction(by_key["save_frame"])
@@ -225,7 +319,7 @@ class VideoViewer(QMainWindow):
                                                    "seek_back", "seek_forward", None, "speed", None,
                                                    "rotate_right", "rotate_left", "flip_h", "flip_v", "reset_orientation", None,
                                                    "repeat", "mute")),
-                            (tr("&Segmento"), ("segment_start", "segment_end", None, "segment_loop", "segment_clear", None, "export_segment")),
+                            (tr("&Segmentos"), SEGMENT_MENU),
                             (tr("&Ver"), ("previous", "next", None, "fullscreen", None, "ai_prompt"))):
             menu = bar.addMenu(title)
             for key in keys:
@@ -368,6 +462,8 @@ class VideoViewer(QMainWindow):
         for key, icon in self._icons.items():
             self.actions_by_key[key].setIcon(themed(icon))
         self.media.apply_icons()
+        self.segments_dock.remove_button.setIcon(themed("delete"))
+        self.segments_dock.export_button.setIcon(themed("exportclip"))
 
     # ---------------------------------------------------------------- archivo
     @property
@@ -470,6 +566,8 @@ class VideoViewer(QMainWindow):
 
     def _position_changed(self, position: int) -> None:
         self.status_labels["time"].setText(format_position(position))  # hasta los segundos: los milisegundos cambiaban sin parar
+        if self.segments_dock.isVisible():
+            self.segments_dock.show_current(position)
 
     def seek_by(self, milliseconds: int) -> None:
         player = self.media.player
@@ -477,25 +575,44 @@ class VideoViewer(QMainWindow):
             # Sin llegar al final exacto: pedirlo detendría el vídeo y lo llevaría al principio.
             player.setPosition(max(0, min(player.position() + milliseconds, player.duration() - 1)))
 
-    # ---------------------------------------------------------------- segmento
+    # ---------------------------------------------------------------- segmentos
+    def toggle_segments_dock(self) -> None:
+        self.segments_dock.setVisible(not self.segments_dock.isVisible())
+        self.actions_by_key["segment_list"].setChecked(self.segments_dock.isVisible())
+
     def _segment_changed(self) -> None:
-        segment, by_key = self.media.segment, self.actions_by_key
-        for key in ("segment_loop", "segment_clear", "export_segment"):
-            by_key[key].setEnabled(segment is not None)
+        segments, by_key = self.media.segments, self.actions_by_key
+        chosen = marks.chosen(segments)
+        for key in SEGMENT_ACTIONS:
+            by_key[key].setEnabled(bool(segments))
+        by_key["segment_remove"].setEnabled(bool(segments) or self.media.pending_start is not None)
+        by_key["segment_loop"].setEnabled(bool(chosen))
+        by_key["export_segment"].setEnabled(bool(chosen))
         by_key["segment_loop"].setChecked(self.media.loop_segment)
+        if len(segments) > 1 and not self._segments_dock_offered:
+            self._segments_dock_offered = True
+            self.segments_dock.show()
+        by_key["segment_list"].setChecked(self.segments_dock.isVisible())
         label = self.status_labels["segment"]
-        if segment is None:
-            label.setText("")
+        loop = "⟲ " if self.media.loop_segment else ""
+        if not segments:
+            pending = self.media.pending_start
+            label.setText("" if pending is None else f"A {_tenths(pending)} – B …")
+            label.setToolTip("" if pending is None else tr("Inicio marcado: marca el fin con O"))
             return
-        start, end = segment
-        text = f"A {_tenths(start)} – B {_tenths(end)} ({(end - start) / 1000:.1f} s)"
-        label.setText(("⟲ " if self.media.loop_segment else "") + text)
-        label.setToolTip(tr("Segmento que se repite en bucle") if self.media.loop_segment else tr("Segmento marcado, sin repetir"))
+        if len(segments) == 1:
+            segment = segments[0]
+            label.setText(loop + f"A {_tenths(segment.start)} – B {_tenths(segment.end)} ({marks.format_length(segment.duration)})")
+        else:
+            length = marks.format_length(sum(end - start for start, end in chosen))
+            label.setText(loop + tr("{chosen} de {count} segmentos · {length}", chosen=len(chosen), count=len(segments), length=length))
+        label.setToolTip(tr("Los segmentos elegidos se repiten en bucle, uno tras otro") if self.media.loop_segment
+                         else tr("Segmentos marcados, sin repetir"))
 
     def export_segment(self) -> None:
-        """Guarda el segmento como un vídeo nuevo o un GIF. Lo hace FFmpeg, en segundo plano."""
-        segment = self.media.segment
-        if segment is None or not self.current_path:
+        """Guarda los segmentos elegidos como un vídeo nuevo o un GIF: unidos, o cada uno en su archivo. Lo hace FFmpeg, en segundo plano."""
+        ranges = marks.chosen(self.media.segments)
+        if not ranges or not self.current_path:
             return
         ffmpeg = find_ffmpeg(getattr(self.host, "config", self.config))
         if ffmpeg is None:
@@ -504,12 +621,19 @@ class VideoViewer(QMainWindow):
         self.media.player.pause()
         media = self.media
         oriented = bool(media.rotation or media.is_flipped_horizontal or media.is_flipped_vertical)
-        dialog = ClipExportDialog(self.current_path, *segment, oriented, self)
+        dialog = ClipExportDialog(self.current_path, ranges, oriented, self)
         if dialog.exec() != ClipExportDialog.DialogCode.Accepted:
             return
         options = dialog.options(media.rotation, media.is_flipped_horizontal, media.is_flipped_vertical)
-        run_export(self, ffmpeg, self.current_path, dialog.target.text().strip(), *segment, options,
-                   lambda path: self.statusBar().showMessage(tr("Segmento guardado: {basename}", basename=os.path.basename(path)), 8000))
+        run_export(self, ffmpeg, self.current_path, dialog.target.text().strip(), ranges, options, self._segments_saved,
+                   dialog.one_per_segment, dialog.extension)
+
+    def _segments_saved(self, paths: list[str]) -> None:
+        if len(paths) == 1:
+            message = tr("Segmento guardado: {basename}", basename=os.path.basename(paths[0]))
+        else:
+            message = tr("{count} archivos guardados en {folder}", count=len(paths), folder=os.path.dirname(paths[0]) if paths else "")
+        self.statusBar().showMessage(message, 8000)
 
     # ---------------------------------------------------------------- guardar
     def save_frame(self) -> None:
