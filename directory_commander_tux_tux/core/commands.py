@@ -33,7 +33,7 @@ KNOWN_ARGS: dict[str, set[str]] = {
     "show": {"AUTOFILELIST", "SLIDESHOW", "FULLSCREEN"},
     "undo": {"REDO"},
     "prefs": {"PAGE", "BARS", "STYLELIST", "LAYOUTSAVE", "LAYOUTLIST", "LAYOUTEDIT", "THEMES", "IMPORT", "EXPORT", "SFTP"},
-    "help": {"ABOUT"},
+    "help": {"ABOUT", "UPDATES"},
     "notes": set(),
     "favorites": {"ADD", "ADDDIALOG", "IMPORT", "EXPORT", "MENU", "EDIT", "SMART"},
     "cli": {"DOSPROMPT"},

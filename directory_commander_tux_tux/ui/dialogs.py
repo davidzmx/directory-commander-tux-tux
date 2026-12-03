@@ -130,6 +130,10 @@ class PreferencesDialog(QDialog):
         self.general_status_bar.setChecked(config.get("general_status_bar", True) is not False)
         self.show_app_icon = QCheckBox(tr("Mostrar el icono de la aplicación en la esquina superior derecha"))
         self.show_app_icon.setChecked(bool(config.get("show_app_icon", True)))
+        self.check_updates = QCheckBox(tr("Avisar de versiones nuevas (consulta GitHub al iniciar, como mucho una vez al día)"))
+        self.check_updates.setToolTip(tr("Solo se pregunta a GitHub cuál es la última versión publicada; no se envía nada tuyo. "
+                                         "Desde el código fuente no se consulta al iniciar. A mano: Ayuda → Buscar actualizaciones…"))
+        self.check_updates.setChecked(bool(config.get("check_updates", True)))
         self.pane_free_space = QComboBox()
         for label, value in ((tr("Solo en los paneles con una carpeta de otro disco"), "other_disk"), (tr("En todos los paneles"), "always"),
                              (tr("En ninguno: solo en la barra general"), "never")):
@@ -333,6 +337,7 @@ class PreferencesDialog(QDialog):
         basics.addRow("", self.verify_copies)
         basics.addRow("", self.general_status_bar)
         basics.addRow("", self.show_app_icon)
+        basics.addRow("", self.check_updates)
         basics.addRow(tr("Espacio libre en los paneles:"), self.pane_free_space)
         in_list.addRow(tr("Ancho máximo de las columnas de la lista:"), self.list_column_chars)
         in_list.addRow(self.level_colors)
@@ -706,6 +711,7 @@ class PreferencesDialog(QDialog):
         config["verify_copies"] = self.verify_copies.isChecked()
         config["general_status_bar"] = self.general_status_bar.isChecked()
         config["show_app_icon"] = self.show_app_icon.isChecked()
+        config["check_updates"] = self.check_updates.isChecked()
         config["pane_free_space"] = self.pane_free_space.currentData()
         config["list_column_chars"] = self.list_column_chars.value()
         config["thumbnail_size"] = self.thumbnail_size.currentData()

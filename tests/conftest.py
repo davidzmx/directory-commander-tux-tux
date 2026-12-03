@@ -43,6 +43,14 @@ def no_real_service_menus(monkeypatch):
     monkeypatch.setattr(service_menus, "_launch", lambda argv, cwd: pytest.fail(f"Una prueba intentó ejecutar {argv[0]}"))
 
 
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Ninguna prueba pregunta a GitHub ni descarga nada: las de las versiones nuevas dan su propia respuesta."""
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, *a, **k: pytest.fail(f"Una prueba intentó abrir {getattr(request, 'full_url', request)}"))
+
+
 @pytest.fixture
 def qapp_for_gc():
     from PySide6.QtWidgets import QApplication

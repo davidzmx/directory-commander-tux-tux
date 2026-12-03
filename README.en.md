@@ -196,6 +196,18 @@ python packaging/build.py all
 
 They can also be built one at a time with `exe`, `portable`, `installer` and `appimage`. When a `v*` tag is pushed to GitHub, the `.github/workflows/release.yml` workflow builds them all and publishes them.
 
+### New version notices
+
+The packages ask GitHub for the latest published version at startup, at most once a day and in the background; you can also check by hand in Help → Check for updates…. Only GitHub is contacted, which sees your IP address; nothing else is sent. If there is a newer one, a notice appears in the menu corner; clicking it shows what is new and lets you download the package for the same kind of installation (installer, portable, AppImage or `.deb`), skip that version or leave it for later. The package is saved in Downloads (the AppImage, next to the current one), the pane goes to it and it is checked against the SHA-256 checksums published with each version; if it does not match, it is deleted. Then, depending on the installation:
+
+- **Windows installer:** "Install now" closes the program and opens the installer.
+- **Portable:** it is extracted next to the current version, which is not touched, and it asks whether to copy the `config` folder to the new one and whether to open it and close this one. You delete the old one once you see the new one works well.
+- **AppImage and `.deb`:** it tells you how to finish; the `.deb` needs `sudo apt install`, which the program does not run.
+
+When running from source it does not check at startup. It is turned off in Preferences → General.
+
+For the notice to arrive, each version needs its `__version__` in `directory_commander_tux_tux/__init__.py` and a `v*` tag with the same number; the workflow checks that they match and publishes `SHA256SUMS.txt` next to the packages.
+
 ### Portable version
 
 The portable version keeps its settings in the `config` folder, next to the program, and leaves nothing in the user's settings. What turns it on is the `portable.txt` file inside it: if you delete it, the user's settings are used. It can't be the system's file manager, because it can be moved.

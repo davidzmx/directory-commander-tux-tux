@@ -58,6 +58,7 @@ from .terminal import GENERAL_TOGGLE_SHORTCUT, TOGGLE_SHORTCUT, ShellBox, Termin
 from .compare_view import CompareWindow, compare_files
 from .find_panel import FindPanel, FindWindow
 from .git_bar import GitBar
+from .updates import UpdateChecker
 from .utility_panels import DupePanel, JobsPanel, LogPanel, SyncPanel, UtilityPanel
 from ..core import i18n
 from ..core.i18n import N_, tr
@@ -191,6 +192,7 @@ MENU_ITEMS = [
     (N_("&Herramientas"), N_("Carpetas compartidas"), "share", None, "Set SHARE=List", False),
     (N_("&Herramientas"), N_("Trabajos"), "jobs", None, "Set UTILITY=Jobs", False),
     (N_("&Herramientas"), N_("Registro"), "logs", "Ctrl+U", "Set UTILITY=Log", False),
+    (N_("Ay&uda"), N_("Buscar actualizaciones…"), "downloads", None, "Help UPDATES", False),
     (N_("Ay&uda"), N_("Acerca de Directory Commander Tux Tux"), "about", None, "Help ABOUT", False),
 ]
 
@@ -879,6 +881,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._build_general_status()
         self._restore_session(start_paths or [])
         self._check_smart_folders()
+        self.updates = UpdateChecker(self, self.update_indicator)
+        self.updates.start()
         if self.config.warning:
             self.log.log(self.config.warning)
             self.statusBar().showMessage(self.config.warning, 10000)
@@ -1944,6 +1948,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.share_indicator.setAutoRaise(True)
         self.share_indicator.clicked.connect(lambda: self.show_shares())
         self.share_indicator.hide()
+        self.update_indicator = QToolButton()  # lo llena UpdateChecker cuando hay una versión nueva
+        row.addWidget(self.update_indicator)
         row.addWidget(self.share_indicator)
         row.addWidget(self.session_box)
         row.addWidget(self.save_session_button)
@@ -4270,7 +4276,10 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.share_indicator.setVisible(bool(shares))
         if shares:
             self._fill_share_indicator(shares)
-        # La esquina del menú no crece sola al aparecer o cambiar el texto: sin esto, se recorta
+        self.corner_changed()
+
+    def corner_changed(self) -> None:
+        """La esquina del menú no crece sola al aparecer o cambiar el texto de un indicador: sin esto, se recorta."""
         corner = self.menuBar().cornerWidget(Qt.Corner.TopRightCorner)
         if corner is not None:
             corner.adjustSize()
@@ -5093,7 +5102,10 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _cmd_notes(self, _cmd: commands.Command) -> None:
         self.toggle_notes()
 
-    def _cmd_help(self, _cmd: commands.Command) -> None:
+    def _cmd_help(self, cmd: commands.Command) -> None:
+        if cmd.has("UPDATES"):
+            self.updates.check(manual=True)
+            return
         QMessageBox.about(self, tr("Acerca de {APP_NAME}", APP_NAME=APP_NAME),
                           tr("<b>{APP_NAME} {version__}</b><br>Gestor de archivos de doble panel para Linux y Windows.<br>Proyecto independiente de código abierto. Desarrollado con IA para uso personal. El software y código se provee tal cual (as is) sin garantía de ningún tipo.<br><br>Repositorio:<br><a href=\"{repo_url}\">{repo_url}</a>",
                              APP_NAME=APP_NAME, version__=__version__, repo_url=REPO_URL))

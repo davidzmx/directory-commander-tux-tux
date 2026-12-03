@@ -103,6 +103,13 @@ jobs:
           done
           test "$(ls paquetes | wc -l)" = 5 || { echo "En paquetes hay algo más que los cinco paquetes"; exit 1; }
           unzip -tq "paquetes/$name-$version-windows-portable.zip"
+      # El programa comprueba con ellas lo que descarga al actualizarse: se publican junto a los paquetes.
+      - name: Sumas SHA-256
+        run: |
+          cd paquetes
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum --check --quiet SHA256SUMS.txt
       # Las notas escritas para esa versión, si las hay; si no, las que genera GitHub.
       - if: startsWith(github.ref, 'refs/tags/')
         env:

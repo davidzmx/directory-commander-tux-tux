@@ -197,6 +197,18 @@ python packaging/build.py all
 
 También se pueden generar por partes con `exe`, `portable`, `installer` y `appimage`. Al subir una etiqueta `v*` a GitHub, el flujo `.github/workflows/release.yml` genera todos y los publica.
 
+### Avisos de versiones nuevas
+
+Los paquetes preguntan a GitHub por la última versión publicada al iniciar, como mucho una vez al día y en segundo plano; también se puede buscar a mano en Ayuda → Buscar actualizaciones…. Solo se consulta a GitHub, que ve la dirección IP; no se envía nada más. Si hay una más nueva, aparece un aviso en la esquina del menú; al pulsarlo se ven sus novedades y se puede descargar el paquete de la misma forma de instalación (instalador, portable, AppImage o `.deb`), omitir esa versión o dejarlo para luego. El paquete se guarda en Descargas (la AppImage, junto a la actual), el panel va a él y se comprueba con las sumas SHA-256 que se publican con cada versión; si no coincide, se borra. Después, según la instalación:
+
+- **Instalador de Windows:** «Instalar ahora» cierra el programa y abre el instalador.
+- **Portable:** se descomprime junto a la versión actual, que no se toca, y pregunta si copiar la carpeta `config` a la nueva y si abrirla y cerrar esta. La anterior la borras tú cuando veas que la nueva va bien.
+- **AppImage y `.deb`:** dice cómo terminar; el `.deb` necesita `sudo apt install`, que el programa no ejecuta.
+
+Desde el código no se consulta al iniciar. Se desactiva en Preferencias → General.
+
+Para que llegue el aviso, cada versión necesita su `__version__` en `directory_commander_tux_tux/__init__.py` y su etiqueta `v*` con el mismo número; el flujo comprueba que coincidan y publica `SHA256SUMS.txt` junto a los paquetes.
+
 ### Versión portable
 
 La versión portable guarda su configuración en la carpeta `config`, junto al programa, y no deja nada en la configuración del usuario. Lo que la activa es el archivo `portable.txt` que lleva dentro: si se borra, usa la del usuario. No puede ser el administrador de archivos del sistema, porque se puede mover de sitio.
