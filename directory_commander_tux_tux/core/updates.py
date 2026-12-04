@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -133,7 +134,7 @@ def install_kind(frozen: bool | None = None, platform: str = sys.platform, execu
         return APPIMAGE
     if portable:
         return LINUX_PORTABLE
-    if os.path.normpath(executable).startswith(f"/opt/{APP_ID}/"):
+    if posixpath.normpath(executable).startswith(f"/opt/{APP_ID}/"):  # una ruta de Linux, aunque las pruebas corran en Windows
         return DEB
     return OTHER
 
