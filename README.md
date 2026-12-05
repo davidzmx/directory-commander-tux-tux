@@ -29,6 +29,7 @@ Gestor de archivos **multipanel, con terminales integradas y git**, para **Linux
 - La de cada panel se abre con su botón o con `Ctrl+Shift+O`, y la general con el de la barra de herramientas o con `Ctrl+Shift+G`. Ocultarlas no termina lo que se esté ejecutando
 - Un panel puede mostrar solo su terminal, en todo su sitio, con el botón de su barra o el clic derecho. No es origen ni destino, y su terminal no sigue a nadie salvo que se lo pidas, y entonces va con el panel activo. Su barra tiene un botón para volver a ver los archivos, en la carpeta en la que esté la terminal, y una X que cierra el panel. Siempre queda al menos un panel con archivos
 - Al soltar archivos sobre una terminal se escriben sus rutas, entre comillas, sin ejecutar nada
+- «Abrir terminal aquí» (Ctrl+Alt+T) abre la carpeta en un programa de terminal aparte. En Linux, cuál se elige en Preferencias → General → Programas, o una orden tuya con `{path}` en el lugar de la carpeta; en «Automático» respeta la elegida con `update-alternatives` en Debian y si no usa la del escritorio
 - Los estilos «Vertical panel-terminal» y «Horizontal panel-terminal» ponen una terminal en lugar del segundo panel. En Preferencias también se puede hacer que, con los paneles en vertical, la general ocupe todo el ancho de la ventana
 
 ![Seis paneles: cinco con su terminal debajo, una de ellas en el servidor, y uno que muestra solo su terminal](docs/capturas/es/terminales.png)

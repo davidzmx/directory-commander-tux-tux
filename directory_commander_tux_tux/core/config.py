@@ -267,6 +267,8 @@ DEFAULTS: dict = {
     "exiftool_dir": "",
     "terminal_shell": "",
     "terminal_command": "",
+    "terminal_program": "",  # el de «Abrir terminal aquí» en Linux; vacío, el automático
+    "terminal_program_command": "",
     "general_terminal_full_width": False,
     "saved_sessions": [],
     "restore_session": True,

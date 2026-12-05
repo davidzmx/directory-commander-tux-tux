@@ -2269,6 +2269,14 @@
     "Transición suave entre archivos": "Smooth transition between files",
     "El último fotograma se desvanece sobre el siguiente en lugar de cambiar de golpe": "The last frame fades into the next one instead of cutting abruptly",
     "Si dos pestañas del panel se llaman igual, añadir la carpeta que las distingue": "If two tabs in the panel have the same name, add the folder that tells them apart",
-    "Por ejemplo, «Downloads» y «David\\Downloads» para C:\\Downloads y C:\\Users\\David\\Downloads": "For example, “Downloads” and “David\\Downloads” for C:\\Downloads and C:\\Users\\David\\Downloads"
+    "Por ejemplo, «Downloads» y «David\\Downloads» para C:\\Downloads y C:\\Users\\David\\Downloads": "For example, “Downloads” and “David\\Downloads” for C:\\Downloads and C:\\Users\\David\\Downloads",
+    "Orden, con {path} donde va la carpeta": "Command, with {path} where the folder goes",
+    "Programa de terminal": "Terminal program",
+    "Automático ({program})": "Automatic ({program})",
+    "Automático": "Automatic",
+    "Abrir terminal aquí:": "Open terminal here:",
+    "El programa de terminal que se abre en una ventana aparte, en la carpeta del panel.": "The terminal program that opens in its own window, in the pane's folder.",
+    "Falta la orden de la terminal": "The terminal command is missing",
+    "La orden de la terminal no es válida: {exc}": "The terminal command is not valid: {exc}"
   }
 }

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import shlex
+import sys
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -9,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..core import bar_buttons, fsops, i18n, pane_colors, shells, styles
+from ..core import bar_buttons, fsops, i18n, pane_colors, platform_utils, shells, styles
 from ..core.config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, clamp_setting, config_dir
 from ..core.exiftool import find_exiftool
 from ..core.media_info import find_tool
@@ -493,6 +495,24 @@ class PreferencesDialog(QDialog):
         terminal_row.addWidget(self.browse_terminal)
         programs.addRow(tr("Terminal:"), terminal_row)
         programs.addRow("", QLabel(tr("Con esta se abren las terminales. Cada una se puede cambiar después con la lista de su barra de título.")))
+        self.terminal_program = QComboBox()
+        automatic = platform_utils.automatic_terminal()
+        self.terminal_program.addItem(tr("Automático ({program})", program=automatic) if automatic else tr("Automático"), "")
+        for program in platform_utils.installed_terminals():
+            self.terminal_program.addItem(program, program)
+        self.terminal_program.addItem(tr("Otro programa…"), platform_utils.CUSTOM_TERMINAL)
+        self.terminal_program.setCurrentIndex(max(0, self.terminal_program.findData(config.get("terminal_program", ""))))
+        self.terminal_program_command = QLineEdit(config.get("terminal_program_command", ""))
+        self.terminal_program_command.setPlaceholderText(tr("Orden, con {path} donde va la carpeta"))
+        self.browse_terminal_program = QPushButton(tr("Elegir…"))
+        self.browse_terminal_program.clicked.connect(self._choose_terminal_program)
+        if sys.platform != "win32":  # en Windows, «Abrir terminal aquí» abre el intérprete de arriba
+            program_row = QHBoxLayout()
+            program_row.addWidget(self.terminal_program)
+            program_row.addWidget(self.terminal_program_command, 1)
+            program_row.addWidget(self.browse_terminal_program)
+            programs.addRow(tr("Abrir terminal aquí:"), program_row)
+            programs.addRow("", QLabel(tr("El programa de terminal que se abre en una ventana aparte, en la carpeta del panel.")))
         self.general_terminal_full_width = QCheckBox(tr("Con los paneles en vertical, la terminal general ocupa todo el ancho de la ventana, también bajo el árbol de carpetas"))
         self.general_terminal_full_width.setChecked(bool(config.get("general_terminal_full_width", False)))
         programs.addRow("", self.general_terminal_full_width)
@@ -503,6 +523,8 @@ class PreferencesDialog(QDialog):
         basics.addRow(tr("Panel de buscar:"), self.find_place)
         self.terminal_shell.currentIndexChanged.connect(self._terminal_choice_changed)
         self._terminal_choice_changed()
+        self.terminal_program.currentIndexChanged.connect(self._terminal_program_changed)
+        self._terminal_program_changed()
         self.tabs = TabSettingsPages(config.get("folder_tabs"))
         self.pages = PreferencePages()
         # General, en varias páginas: en una sola no cabía en una pantalla normal.
@@ -702,6 +724,16 @@ class PreferencesDialog(QDialog):
             path = os.path.normpath(path)
             self.terminal_command.setText(f'"{path}"' if " " in path else path)
 
+    def _terminal_program_changed(self) -> None:
+        custom = self.terminal_program.currentData() == platform_utils.CUSTOM_TERMINAL
+        self.terminal_program_command.setVisible(custom)
+        self.browse_terminal_program.setVisible(custom)
+
+    def _choose_terminal_program(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(self, tr("Programa de terminal"))
+        if path:
+            self.terminal_program_command.setText(shlex.join([os.path.normpath(path)]))
+
     def apply_to(self, config) -> None:
         config["language"] = self.language.currentData()
         config["theme"] = self.theme.currentData()
@@ -756,6 +788,10 @@ class PreferencesDialog(QDialog):
         chosen = self.terminal_shell.currentData()
         config["terminal_shell"] = "" if self.terminal_shell.currentIndex() == 0 or (chosen == shells.CUSTOM and not command) else chosen
         config["terminal_command"] = command
+        program_command = self.terminal_program_command.text().strip()
+        program = self.terminal_program.currentData()
+        config["terminal_program"] = "" if program == platform_utils.CUSTOM_TERMINAL and not program_command else program
+        config["terminal_program_command"] = program_command
         config["general_terminal_full_width"] = self.general_terminal_full_width.isChecked()
         config["pane_color_scheme"] = self.pane_scheme.currentData()
         config["saved_sessions"] = self.sessions_page.values()

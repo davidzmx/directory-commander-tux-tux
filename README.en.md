@@ -29,6 +29,7 @@ A **multi-pane file manager with built-in terminals and git**, for **Linux (KDE 
 - A pane's terminal opens with its button or `Ctrl+Shift+O`, and the general one with the toolbar button or `Ctrl+Shift+G`. Hiding them doesn't end what's running
 - A pane can show only its terminal, filling its whole space, from the button on its bar or the right-click menu. It is never the source or the destination, and its terminal follows nobody unless you ask it to, and then it goes with the active pane. Its bar has a button to see the files again, in the folder the terminal is in, and an X that closes the pane. At least one pane with files always remains
 - Dropping files on a terminal types their paths, quoted, without running anything
+- «Open terminal here» (Ctrl+Alt+T) opens the folder in a separate terminal program. On Linux, which one is chosen in Preferences → General → Programs, or a command of your own with `{path}` where the folder goes; «Automatic» follows the one chosen with `update-alternatives` on Debian, and otherwise the desktop’s
 - The «Vertical pane-terminal» and «Horizontal pane-terminal» styles put a terminal in place of the second pane. In Preferences you can also make the general terminal take the whole width of the window when panes are side by side
 
 ![Six panes: five with their terminal below, one of them on the server, and one that shows only its terminal](docs/capturas/en/terminales.png)

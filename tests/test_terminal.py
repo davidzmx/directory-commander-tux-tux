@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from directory_commander_tux_tux.core import bar_buttons
-from directory_commander_tux_tux.core import settings_io, shells
+from directory_commander_tux_tux.core import platform_utils, settings_io, shells
 from directory_commander_tux_tux.core.config import DEFAULT_TOOLBAR, GENERAL_TERMINAL_COMMAND, TERMINAL_COMMAND, TERMINAL_TOGGLE_COMMAND, Config
 from directory_commander_tux_tux.core.pty_session import PtySession, restore_library_path, shell_environment
 from directory_commander_tux_tux.core.shells import CMD, CUSTOM, FISH, OTHER, POSIX, POWERSHELL, Shell, available_shells, cd_command, chosen_shell, custom_shell, default_shell, family_of, looks_like_prompt, prompt_folder
@@ -1481,11 +1481,84 @@ def test_a_settings_file_cannot_choose_the_terminal_program(tmp_path):
     settings, ignored = settings_io.read_settings(str(path))
     assert "terminal_command" not in settings and {"terminal_shell", "terminal_command"} <= set(ignored)  # se ejecutaría al abrir una terminal
     assert "terminal_command" not in settings_io.portable_settings({"terminal_shell": CUSTOM, "terminal_command": "x"})
+    path.write_text(json.dumps({"format": settings_io.SETTINGS_FORMAT, "settings": {"terminal_program": "custom", "terminal_program_command": "/tmp/x"}}), encoding="utf-8")
+    settings, ignored = settings_io.read_settings(str(path))
+    assert not settings and {"terminal_program", "terminal_program_command"} <= set(ignored)  # tampoco el de «Abrir terminal aquí»
+
+
+def _installed(*programs):
+    return lambda program: f"/usr/bin/{program}" if program in programs else None
+
+
+@pytest.fixture
+def no_debian_choice(monkeypatch, tmp_path):
+    """Que la terminal elegida en este equipo con update-alternatives no cuente en las pruebas."""
+    monkeypatch.setattr(platform_utils, "_DEBIAN_ALTERNATIVE", str(tmp_path / "no-existe"))
+
+
+def test_open_terminal_here_uses_the_chosen_program(no_debian_choice):
+    which = _installed("konsole", "kitty", "wezterm")
+    assert platform_utils.terminal_command("/datos", which, "gnome") == ["konsole", "--workdir", "/datos"]  # automático
+    assert platform_utils.terminal_command("/datos", which, "gnome", "kitty") == ["kitty", "--directory", "/datos"]
+    assert platform_utils.terminal_command("/datos", which, "kde", "wezterm") == ["wezterm", "start", "--cwd", "/datos"]
+    assert platform_utils.terminal_command("/datos", which, "kde", "tilix") == ["konsole", "--workdir", "/datos"]  # ya no está: automático
+    assert platform_utils.installed_terminals(which) == ["konsole", "kitty", "wezterm"]
+    assert platform_utils.terminal_command("/datos", _installed(), "gnome", "kitty") is None
+
+
+def test_open_terminal_here_with_a_command_of_your_own(no_debian_choice):
+    which = _installed("xterm")
+    custom = platform_utils.CUSTOM_TERMINAL
+    assert platform_utils.terminal_command("/mis datos", which, "kde", custom, "'/opt/mi term/term' --cwd={path} -x") == ["/opt/mi term/term", "--cwd=/mis datos", "-x"]
+    assert platform_utils.terminal_command("/datos", which, "kde", custom, "foot") == ["foot"]  # sin {path}: la toma del directorio en que se arranca
+    assert platform_utils.terminal_command("/datos", which, "kde", custom, "  ") == ["xterm"]  # sin orden, la automática
+    with pytest.raises(OSError):
+        platform_utils.terminal_command("/datos", which, "kde", custom, "'sin cerrar")
+
+
+def test_automatic_terminal_follows_the_one_chosen_with_update_alternatives(tmp_path, monkeypatch):
+    alternative = tmp_path / "x-terminal-emulator"
+    link = tmp_path / "enlace"
+    monkeypatch.setattr(platform_utils, "_DEBIAN_ALTERNATIVE", str(alternative))
+    monkeypatch.setattr(platform_utils, "_DEBIAN_LINK", str(link))
+    os.symlink(tmp_path / "gnome-terminal.wrapper", link)
+    which = _installed("konsole", "gnome-terminal")
+    alternative.write_text("auto\n/usr/bin/x-terminal-emulator\n")
+    assert platform_utils.automatic_terminal(which, "kde") == "konsole"  # nadie la eligió: manda el escritorio
+    alternative.write_text("manual\n/usr/bin/x-terminal-emulator\n")
+    assert platform_utils.automatic_terminal(which, "kde") == "gnome-terminal"
+    assert platform_utils.terminal_command("/datos", which, "kde") == ["gnome-terminal", "--working-directory=/datos"]
+    assert platform_utils.terminal_command("/datos", which, "kde", "konsole") == ["konsole", "--workdir", "/datos"]  # la elegida aquí, antes
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="en Windows abre el intérprete elegido")
+def test_preferences_choose_the_open_terminal_here_program(window, monkeypatch):
+    monkeypatch.setattr(platform_utils, "installed_terminals", lambda: ["konsole", "kitty"])
+    monkeypatch.setattr(platform_utils, "automatic_terminal", lambda: "konsole")
+    window.config["terminal_program"] = "kitty"
+    dialog = PreferencesDialog(window.config)
+    box = dialog.terminal_program
+    assert [box.itemData(row) for row in range(box.count())] == ["", "konsole", "kitty", platform_utils.CUSTOM_TERMINAL]
+    assert "konsole" in box.itemText(0) and box.currentData() == "kitty" and dialog.terminal_program_command.isHidden()
+    box.setCurrentIndex(box.findData(platform_utils.CUSTOM_TERMINAL))
+    assert not dialog.terminal_program_command.isHidden() and not dialog.browse_terminal_program.isHidden()
+    dialog.terminal_program_command.setText(" wezterm start --cwd {path} ")
+    dialog.apply_to(window.config)
+    assert window.config["terminal_program"] == "custom" and window.config["terminal_program_command"] == "wezterm start --cwd {path}"
+    dialog.terminal_program_command.setText("")
+    dialog.apply_to(window.config)
+    assert window.config["terminal_program"] == ""  # sin orden, la automática
+    dialog.deleteLater()
+    calls = []
+    monkeypatch.setattr(platform_utils, "open_terminal", lambda path, shell=None, *program: calls.append((path, shell, program)))
+    window.config["terminal_program"], window.config["terminal_program_command"] = "custom", "foot"
+    window.run_command(TERMINAL_COMMAND)
+    assert calls == [(window.source.path, None, ("custom", "foot"))]
 
 
 def test_external_terminal_uses_the_chosen_shell_on_windows(window, monkeypatch):
     calls = []
-    monkeypatch.setattr("directory_commander_tux_tux.core.platform_utils.open_terminal", lambda path, shell=None: calls.append(shell))
+    monkeypatch.setattr("directory_commander_tux_tux.core.platform_utils.open_terminal", lambda path, shell=None, *_program: calls.append(shell))
     monkeypatch.setattr("directory_commander_tux_tux.ui.main_window.sys.platform", "win32")
     default = Shell(POWERSHELL, "PowerShell", ["powershell.exe"], POWERSHELL)
     chosen = Shell("gitbash", "Git Bash", ["bash.exe"], POSIX)

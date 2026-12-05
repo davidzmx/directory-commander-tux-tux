@@ -4913,7 +4913,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         path = self.source.path
         if archive.split_archive_path(path) is not None:
             raise OSError(tr("No se puede abrir una terminal dentro de un comprimido"))
-        platform_utils.open_terminal(path, self._chosen_shell() if sys.platform == "win32" else None)
+        platform_utils.open_terminal(path, self._chosen_shell() if sys.platform == "win32" else None,
+                                     self.config.get("terminal_program", ""), self.config.get("terminal_program_command", ""))
 
     def _cmd_run(self, cmd: commands.Command) -> None:
         if not cmd.tokens:
