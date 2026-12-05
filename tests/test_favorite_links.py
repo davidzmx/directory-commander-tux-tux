@@ -46,7 +46,10 @@ def test_favorites_are_clickable_and_say_where_they_are(window, tree, monkeypatc
     window.config["favorites"] = [{"label": "Aquí", "path": str(left)}, {"label": "Perdida", "path": gone}]
     menu, here = _menu_entry(window, "Aquí")
     assert here.isEnabled() and menu.toolTipsVisible()
-    assert here.toolTip().startswith(str(left)) and tr("Fecha de creación: {date}", date="").strip() in here.toolTip()
+    assert here.toolTip().startswith(str(left))
+    # La fecha de creación, donde el sistema la da: Linux no la da en os.stat.
+    has_date = hasattr(os.stat(left), "st_birthtime") or sys.platform == "win32"
+    assert (tr("Fecha de creación: {date}", date="").strip() in here.toolTip()) == has_date
     _menu, lost = _menu_entry(window, "Perdida")
     assert lost.isEnabled() and tr("No se encuentra esta carpeta") in lost.toolTip()  # se puede pulsar
     warned = []
