@@ -440,3 +440,66 @@ def test_segment_buttons_take_little_room(window, video_folder, monkeypatch):
         assert viewer.actions_by_key["segment_start"].toolTip() == tr("Marcar el inicio del segmento") + " (I)"  # el nombre, al pasar el ratón
     finally:
         viewer.close()
+
+
+# ---------------------------------------------------------------- corregir el inicio y el fin
+def test_an_edge_moves_without_overlapping_its_neighbours():
+    from directory_commander_tux_tux.core import segments as marks
+    found = marks.add(marks.add([], 1_000, 3_000), 5_000, 8_000)
+    assert [(s.start, s.end) for s in marks.move_edge(found, 1, "start", 2_000)] == [(1_000, 3_000), (3_000, 8_000)]  # hasta el anterior
+    assert [(s.start, s.end) for s in marks.move_edge(found, 0, "end", 6_000)] == [(1_000, 5_000), (5_000, 8_000)]  # hasta el siguiente
+    assert marks.move_edge(found, 0, "end", 900)[0].end == 1_000 + marks.MIN_SEGMENT_MS  # nunca más corto que un fotograma
+    assert marks.move_edge(found, 1, "end", 99_000, duration=10_000)[1].end == 10_000  # ni fuera del vídeo
+    assert marks.move_edge(found, 1, "start", 0)[1].chosen and found[1].start == 5_000  # no cambia la lista de origen
+    assert marks.edge_target(found, 2_000, "start") == 0  # dentro de uno: ese
+    assert marks.edge_target(found, 4_000, "start") == 1 and marks.edge_target(found, 4_000, "end") == 0  # entre dos: el que se alarga
+    assert marks.edge_target(found, 500, "end") is None
+
+
+def test_dragging_an_edge_on_the_bar_moves_it_and_a_click_elsewhere_seeks(app):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from directory_commander_tux_tux.ui.media_player import SeekSlider
+    bar = SeekSlider(Qt.Orientation.Horizontal)
+    bar.resize(1001, 22)
+    bar.setRange(0, 10_000)
+    bar.segments = [Segment(2_000, 4_000)]
+    bar.show()
+    dragged = []
+    bar.edgeDragged.connect(lambda index, edge, value: dragged.append((index, edge, value)))
+    edge_x = bar._x_of(bar._area(), 4_000)
+    assert bar.edge_at(edge_x + 2) == (0, "end") and bar.edge_at(bar._x_of(bar._area(), 3_000)) is None
+    QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=QPoint(edge_x, 10))
+    assert dragged == []  # pulsarlo sin moverlo no lo cambia
+    QTest.mouseMove(bar, QPoint(edge_x + 100, 10))
+    QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=QPoint(edge_x + 100, 10))
+    assert dragged and dragged[-1][:2] == (0, "end") and 4_900 <= dragged[-1][2] <= 5_100
+    assert bar.value() == 0  # arrastrar un borde no mueve la posición de la barra
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(bar._x_of(bar._area(), 7_000), 10))
+    assert 6_900 <= bar.value() <= 7_100 and len(dragged) == 1  # fuera de los bordes, un clic lleva ahí, como siempre
+
+
+def test_edges_are_corrected_from_the_bar_the_list_and_the_keyboard(window, video_folder, monkeypatch):
+    open_video(window, video_folder, monkeypatch)
+    viewer = window._viewers[0]
+    media, dock, by_key = viewer.media, viewer.segments_dock, viewer.actions_by_key
+    try:
+        moved = _playing(media, monkeypatch, 2_000)
+        media.set_segments([(1_000, 3_000), (5_000, 8_000)])
+        media._edge_dragged(0, "end", 4_000)  # arrastrando en la barra: el vídeo enseña ese fotograma
+        assert ranges_of(media) == [(1_000, 4_000), (5_000, 8_000)] and moved[-1] == 3_999
+        _playing(media, monkeypatch, 2_500)
+        by_key["segment_start_here"].trigger()  # Alt+I: el inicio del segmento en que se está
+        assert ranges_of(media) == [(2_500, 4_000), (5_000, 8_000)]
+        _playing(media, monkeypatch, 9_000)
+        by_key["segment_end_here"].trigger()  # fuera de todos: alarga el anterior
+        assert ranges_of(media) == [(2_500, 4_000), (5_000, 9_000)]
+        dock.list.setCurrentRow(0)  # con uno elegido en la lista, es ese aunque se esté en otro sitio
+        dock.list.item(0).setSelected(True)
+        _playing(media, monkeypatch, 1_200)
+        dock.start_here_button.click()
+        assert ranges_of(media) == [(1_200, 4_000), (5_000, 9_000)]
+        assert dock.list.item(0).text().startswith("1.  00:01.2 – 00:04.0")
+    finally:
+        viewer.close()

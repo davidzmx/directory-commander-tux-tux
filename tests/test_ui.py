@@ -3669,6 +3669,39 @@ def test_label_options(window, tmp_path):
     assert view.path
 
 
+def test_tabs_with_the_same_name_show_the_folder_that_tells_them_apart(window, tmp_path):
+    group = window.groups[0]
+    root = tmp_path / "x" / "Downloads"
+    deep = tmp_path / "Users" / "David" / "Downloads"
+    other = tmp_path / "Fotos"
+    for folder in (root, deep, other):
+        folder.mkdir(parents=True)
+    set_tabs(window, show_drive=False)
+    while group.count() > 1:
+        group.close_tab(0)
+    group.current.navigate(str(other))
+    first = group.add_tab(str(root))
+    second = group.add_tab(str(deep))
+    settle()
+    sep = os.sep
+    texts = lambda: [group.tabText(group.indexOf(view)) for view in (first, second)]
+    assert wait_until(lambda: texts() == [f"x{sep}Downloads", f"David{sep}Downloads"]), texts()  # la carpeta donde se separan
+    assert group.tabText(group.indexOf(group.widget(0))) == "Fotos"  # la que no coincide con ninguna, como siempre
+    set_tabs(window, show_drive=False, distinguish_same_names=False)  # se puede desactivar en las preferencias
+    assert texts() == ["Downloads", "Downloads"]
+    set_tabs(window, show_drive=False)
+    second.tab_name = "Descargas de David"  # con nombre puesto a mano no se toca, y la otra ya no coincide con nadie
+    group.retitle(second)
+    assert texts() == ["Downloads", "Descargas de David"]
+    second.tab_name = ""
+    group.retitle(second)
+    assert texts() == [f"x{sep}Downloads", f"David{sep}Downloads"]
+    second.navigate(str(other))  # al cambiar de carpeta deja de coincidir: la otra vuelve a su nombre
+    assert wait_until(lambda: texts() == ["Downloads", "Fotos"])
+    group.close_tab(group.indexOf(second))
+    settle()
+
+
 def test_close_button_options(window, tmp_path):
     group = window.groups[0]
     open_folders(group, tmp_path, 1)
@@ -6365,7 +6398,7 @@ def test_video_window_always_plays_on_opening(window, video_folder, monkeypatch)
     open_video(window, video_folder, monkeypatch)
     viewer = window._viewers[0]
     loads = []
-    monkeypatch.setattr(viewer.media, "load", lambda path, play=None: loads.append(play))
+    monkeypatch.setattr(viewer.media, "load", lambda path, play=None, **_options: loads.append(play))
     viewer.load_current()
     assert loads == [True]
     viewer.close()

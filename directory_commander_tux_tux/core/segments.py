@@ -38,6 +38,33 @@ def add(segments: list[Segment], start: int, end: int) -> list[Segment]:
     return sorted(result, key=lambda s: s.start)
 
 
+def move_edge(segments: list[Segment], index: int, edge: str, position: int, duration: int | None = None) -> list[Segment]:
+    """Mueve el inicio (`edge` "start") o el fin ("end") de un segmento. No pasa por encima de sus vecinos ni deja el segmento
+    más corto que un fotograma; tampoco sale del vídeo. Devuelve los segmentos con el cambio; si no se puede, como estaban."""
+    if not 0 <= index < len(segments) or edge not in ("start", "end"):
+        return list(segments)
+    result = [Segment(s.start, s.end, s.chosen) for s in segments]
+    segment = result[index]
+    if edge == "start":
+        floor = result[index - 1].end if index > 0 else 0
+        segment.start = max(floor, min(position, segment.end - MIN_SEGMENT_MS))
+    else:
+        ceiling = result[index + 1].start if index + 1 < len(result) else (duration if duration else max(position, segment.end))
+        segment.end = min(ceiling, max(position, segment.start + MIN_SEGMENT_MS))
+    return result
+
+
+def edge_target(segments: list[Segment], position: int, edge: str) -> int | None:
+    """A qué segmento se refiere «inicio aquí» o «fin aquí» desde `position`: al que la contiene; si no está en ninguno,
+    al siguiente para el inicio (se adelanta) y al anterior para el fin (se alarga)."""
+    inside = at(segments, position)
+    if inside is not None:
+        return inside
+    if edge == "start":
+        return next((i for i, segment in enumerate(segments) if segment.start > position), None)
+    return max((i for i, segment in enumerate(segments) if segment.end <= position), default=None)
+
+
 def at(segments: list[Segment], position: int) -> int | None:
     """El índice del segmento en que está esa posición."""
     return next((index for index, segment in enumerate(segments) if segment.contains(position)), None)

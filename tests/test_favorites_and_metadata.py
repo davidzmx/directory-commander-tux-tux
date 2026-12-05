@@ -362,12 +362,13 @@ def test_empty_menu_keeps_the_bar_branch_and_hides_the_smart_section(window):
     assert texts(menu) == ["Añadir a Favoritos\tCtrl+D", "Editar Favoritos", "Favoritos", "Barra de favoritos"]
 
 
-def test_missing_favorite_is_disabled_and_missing_frequent_folder_hidden(window, tmp_path):
+def test_missing_favorite_says_so_and_missing_frequent_folder_hidden(window, tmp_path):
     window.config["favorites"] = [{"label": "Borrada", "path": str(tmp_path / "no-existe")}]
     window.config["smart_points"] = {str(tmp_path / "tampoco"): 99}
     menu = QMenu()
     window._populate_favorites(menu)
-    assert not next(action for action in menu.actions() if action.text() == "Borrada").isEnabled()
+    missing = next(action for action in menu.actions() if action.text() == "Borrada")
+    assert missing.isEnabled() and "No se encuentra" in missing.toolTip()  # se puede pulsar: al abrirla se dice por qué no está
     assert "Favoritos inteligentes" not in texts(menu)
 
 
@@ -878,14 +879,14 @@ def test_dropping_files_awards_both_folders(window, tmp_path, monkeypatch):
 
 
 def test_folder_check_does_not_wait_for_a_slow_folder(monkeypatch, tmp_path):
-    real_exists = os.path.exists
+    real_stat = os.stat
 
-    def slow(path):
+    def slow(path, *args, **kwargs):
         if path == "/lenta":
             time.sleep(1)
-        return real_exists(path)
+        return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(listing.os.path, "exists", slow)
+    monkeypatch.setattr(listing.os, "stat", slow)
     started = time.monotonic()
     states = listing.path_states([str(tmp_path), "/lenta", str(tmp_path / "no"), listing.COMPUTER_PATH], timeout=0.2)
     assert time.monotonic() - started < 0.8

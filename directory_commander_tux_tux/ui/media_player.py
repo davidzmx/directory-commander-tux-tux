@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QActionGroup, QColor, QPainter, QPixmap, QPolygonF, QTransform
-from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QVideoFrame
+from PySide6.QtCore import QPointF, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QActionGroup, QColor, QPainter, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QtVideo, QVideoFrame
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
-from PySide6.QtWidgets import (QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider,
+from PySide6.QtWidgets import (QGraphicsOpacityEffect, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider,
                                QStackedWidget, QStyle, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import bar_buttons, segments as marks
@@ -21,6 +21,9 @@ from .icons import themed
 from ..core.i18n import tr
 
 SEEK_MIN_WIDTH = 50
+AREA_KEY_COLOR = "#f59e0b"  # las posiciones de un área que se mueve, en la barra de progreso
+FRAME_COVER_MAX_MS = 3000
+CROSSFADE_MS = 600  # lo que dura la transición suave entre dos vídeos de una lista  # si el archivo nuevo no da ningún fotograma, la foto del anterior no se queda más
 DEFAULT_FRAME_US = 40000
 # En estos, el reproductor solo llega a los fotogramas clave: un salto de «un fotograma» movería varios de golpe.
 NO_FRAME_STEP_EXTENSIONS = {"ts", "m2ts", "wmv"}
@@ -73,6 +76,68 @@ class SeekSlider(ClickSlider):
 
     segments: list[Segment] = []
     pending: int | None = None  # el inicio de un segmento que aún no tiene fin
+    area_keys: list[int] = []  # los momentos en que se fijó dónde está un área que se mueve con el vídeo
+    edgeDragged = Signal(int, str, int)  # segmento, "start" o "end", posición: se está arrastrando ese borde
+    EDGE_GRAB = 5  # a cuántos píxeles de un borde se puede agarrar
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.setMouseTracking(True)  # para cambiar el cursor al pasar por un borde
+        self._dragging: tuple[int, str] | None = None
+
+    def _area(self) -> QRect:
+        return self.rect().adjusted(0, 1, -1, -2)
+
+    def edge_at(self, x: float) -> tuple[int, str] | None:
+        """El borde de segmento que hay bajo ese punto, si lo hay: el más cercano."""
+        if not self.segments or self.maximum() <= self.minimum():
+            return None
+        area = self._area()
+        found = None
+        best = self.EDGE_GRAB + 1
+        for index, segment in enumerate(self.segments):
+            for edge, value in (("start", segment.start), ("end", segment.end)):
+                distance = abs(self._x_of(area, value) - x)
+                if distance < best:
+                    best, found = distance, (index, edge)
+        return found
+
+    def _value_at(self, x: float) -> int:
+        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), max(0, int(x)), self.width())
+
+    def area_key_at(self, x: float) -> int | None:
+        """La posición del área que hay bajo ese punto, si la hay: pulsarla lleva justo a ese momento, para cambiarla."""
+        if not self.area_keys or self.maximum() <= self.minimum():
+            return None
+        area = self._area()
+        near = [(abs(self._x_of(area, value) - x), value) for value in self.area_keys]
+        distance, value = min(near)
+        return value if distance <= self.EDGE_GRAB else None
+
+    def mousePressEvent(self, event) -> None:
+        edge = self.edge_at(event.position().x()) if event.button() == Qt.MouseButton.LeftButton else None
+        if edge is None:
+            key = self.area_key_at(event.position().x()) if event.button() == Qt.MouseButton.LeftButton else None
+            if key is None:
+                super().mousePressEvent(event)
+            else:
+                self.setSliderDown(True)
+                self.setValue(key)  # con el control pulsado, emite sliderMoved
+            return
+        self._dragging = edge  # se arrastra el borde, no la posición; pulsarlo sin moverlo no lo cambia
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging is not None:
+            self.edgeDragged.emit(*self._dragging, self._value_at(event.position().x()))
+            return
+        if not event.buttons():
+            near = self.edge_at(event.position().x()) is not None
+            self.setCursor(Qt.CursorShape.SizeHorCursor) if near else self.unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = None
+        super().mouseReleaseEvent(event)
 
     def _x_of(self, area: QRect, value: int) -> int:
         return area.left() + round(area.width() * (value - self.minimum()) / (self.maximum() - self.minimum()))
@@ -117,6 +182,16 @@ class SeekSlider(ClickSlider):
                 x = self._x_of(area, self.pending)
                 painter.fillRect(QRect(x, area.top() - 1, 3, area.height() + 2), QColor(colors.accent))
                 painter.fillRect(QRect(x, area.top() - 1, 7, 3), QColor(colors.accent))
+            if self.area_keys:  # las posiciones del área: rombos pequeños abajo
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setPen(QPen(QColor(colors.field), 1))
+                painter.setBrush(QColor(AREA_KEY_COLOR))
+                half = 4
+                for value in self.area_keys:
+                    x, y = self._x_of(area, value), area.bottom() - half
+                    painter.drawPolygon(QPolygonF([QPointF(x, y - half), QPointF(x + half, y), QPointF(x, y + half), QPointF(x - half, y)]))
+                painter.restore()
         painter.setPen(QColor(colors.border))
         painter.drawRect(area)
         painter.setPen(QColor(colors.text))
@@ -147,6 +222,46 @@ class VolumeSlider(ClickSlider):
         painter.drawPolygon(wedge)
 
 
+class SmoothVideoItem(QGraphicsVideoItem):
+    """El vídeo, reducido con buena calidad. Qt lo dibuja escalado tomando cuatro píxeles vecinos por cada punto de la pantalla:
+    al ampliar se ve bien, pero al reducir mucho (un vídeo de 1080 en una ventana pequeña) las líneas finas y los bordes se ven
+    en escalera. Aquí, si se reduce, el fotograma se pasa antes al tamaño de la pantalla promediando todos sus píxeles, como
+    en el visor de imágenes; cuesta menos de un milisegundo con un vídeo de 1080 y unos dos con uno 4K."""
+
+    held: QVideoFrame | None = None  # el último fotograma que se vio
+
+    def forget_frame(self) -> None:
+        self.held = None
+        self.update()
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        frame = self.videoSink().videoFrame()
+        if frame.isValid():
+            self.held = frame
+        elif self.held is not None:
+            # Al terminar un vídeo o cambiar de archivo, Qt vacía la imagen (se vería negra) hasta el primer fotograma del
+            # siguiente. Mientras tanto se sigue viendo el último.
+            frame = self.held
+        if not frame.isValid() or frame.rotation() != QtVideo.Rotation.None_ or frame.mirrored():
+            super().paint(painter, option, widget)  # girado o reflejado en el propio archivo: lo resuelve Qt
+            return
+        image = frame.toImage()
+        if image.isNull():
+            super().paint(painter, option, widget)
+            return
+        target = self.boundingRect()
+        device = painter.deviceTransform()
+        scale = abs(device.m11() * device.m22() - device.m12() * device.m21()) ** 0.5  # cuánto se amplía o reduce en la pantalla
+        scale *= target.width() / max(1, image.width())
+        if 0 < scale < 1:
+            image = image.scaled(max(1, round(image.width() * scale)), max(1, round(image.height() * scale)),
+                                 Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)  # ampliar o el ajuste fino que queda: suave
+        painter.drawImage(target, image)
+        painter.restore()
+
+
 class TransformableVideoWidget(QGraphicsView):
     """Superficie de vídeo que permite rotación continua en múltiplos de 90° y volteo horizontal y vertical."""
 
@@ -154,7 +269,7 @@ class TransformableVideoWidget(QGraphicsView):
         super().__init__(parent)
         self.scene_ = QGraphicsScene(self)
         self.setScene(self.scene_)
-        self.video_item = QGraphicsVideoItem()
+        self.video_item = SmoothVideoItem()
         self.scene_.addItem(self.video_item)
         self.setStyleSheet("background: black; border: none;")
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -252,6 +367,8 @@ class MediaPlayer(QWidget):
     playbackRateChanged = Signal(float)
     orientationChanged = Signal()
     segmentChanged = Signal()
+    finished = Signal()  # llegó al final sin repetir: la lista de reproducción decide qué viene después
+    pinToggled = Signal(bool)  # fijar los controles en pantalla completa
 
     def __init__(self, config, parent=None, windowed: bool = False) -> None:
         """`windowed` es el reproductor de la ventana de vídeo: con fotograma a fotograma y siempre reproduciendo
@@ -274,6 +391,7 @@ class MediaPlayer(QWidget):
         self.segments: list[Segment] = []
         self.pending_start: int | None = None
         self.loop_segment = False
+        self.loops_override: bool | None = None  # con la lista de reproducción, ella decide si se repite; None: el botón Repetir
         self._loop_timer = QTimer(self, interval=LOOP_CHECK_MS)
         self._loop_timer.timeout.connect(lambda: self._keep_in_segment(self.player.position()))
 
@@ -299,6 +417,22 @@ class MediaPlayer(QWidget):
         self.waiting_page.setStyleSheet("background: black;")
         self._waiting_frame = False
         self.video.videoSink().videoFrameChanged.connect(self._frame_arrived)
+        # Al cambiar de archivo, Qt vacía el vídeo (un fotograma vacío, que se ve negro) hasta que llega el primero del nuevo:
+        # una décima de segundo en negro. Al pasar de uno a otro en una lista, una foto del último lo tapa mientras tanto.
+        self.frame_cover = QLabel(self.video.viewport())
+        self.frame_cover.setScaledContents(True)
+        self.frame_cover.hide()
+        # Transición suave: la foto del anterior se desvanece sobre el nuevo en lugar de desaparecer de golpe.
+        self._cover_fade = QGraphicsOpacityEffect(self.frame_cover)
+        self._cover_fade.setOpacity(1.0)
+        self.frame_cover.setGraphicsEffect(self._cover_fade)
+        self._fade_animation = QPropertyAnimation(self._cover_fade, b"opacity", self)
+        self._fade_animation.setDuration(CROSSFADE_MS)
+        self._fade_animation.setStartValue(1.0)
+        self._fade_animation.setEndValue(0.0)
+        self._fade_animation.finished.connect(self.drop_frame_cover)
+        self._fade_next = False
+        self._cover_timer = QTimer(self, singleShot=True, interval=FRAME_COVER_MAX_MS, timeout=self.drop_frame_cover)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.video)
         self.pages.addWidget(self.audio_page)
@@ -309,6 +443,7 @@ class MediaPlayer(QWidget):
         self.seek.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.seek.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.seek.sliderMoved.connect(self.player.setPosition)
+        self.seek.edgeDragged.connect(self._edge_dragged)
         self.play_button = self._button(tr("Reproducir o pausar"), self.toggle_play)
         self.stop_button = self._button(tr("Detener y volver al principio"), self.stop)
         self.repeat_button = self._button(tr("Repetir"), self._set_repeat)
@@ -328,6 +463,12 @@ class MediaPlayer(QWidget):
             self.forward_button = self._button(tr("Fotograma siguiente (→)"), lambda: self.step_frame(1))
             self.back_button.setAutoRepeat(True)
             self.forward_button.setAutoRepeat(True)
+        self.pin_button = None
+        self.pin_allowed = False  # la chincheta solo tiene sentido en pantalla completa
+        self._floating = False  # en pantalla completa, los controles van encima del vídeo y no le quitan sitio
+        if windowed:
+            self.pin_button = self._button(tr("Fijar los controles en pantalla completa: no se ocultan"), lambda checked: self.pinToggled.emit(checked))
+            self.pin_button.setCheckable(True)
         self.auto_button = None
         if not windowed:
             self.auto_button = self._button(tr("Reproducir automáticamente al seleccionar un archivo"), self._set_autoplay)
@@ -366,6 +507,7 @@ class MediaPlayer(QWidget):
         self.player.hasVideoChanged.connect(self._show_page)
         self.player.metaDataChanged.connect(self._metadata_changed)
         self.player.errorOccurred.connect(lambda _error, message: self.failed.emit(message))
+        self.player.errorOccurred.connect(lambda *_args: self.drop_frame_cover())
         self.apply_icons()
 
     def build_controls_menu(self) -> QMenu:
@@ -384,9 +526,13 @@ class MediaPlayer(QWidget):
         return button
 
     # ---------------------------------------------------------------- archivo
-    def load(self, path: str, play: bool | None = None) -> None:
-        """Abre un archivo y, según `play` o, sin él, según el ajuste Auto, empieza a reproducirlo."""
+    def load(self, path: str, play: bool | None = None, keep_frame: bool = False, fade: bool = False) -> None:
+        """Abre un archivo y, según `play` o, sin él, según el ajuste Auto, empieza a reproducirlo.
+        Con `keep_frame`, como al pasar de un vídeo a otro en una lista, se sigue viendo el último fotograma hasta que llega
+        el primero del nuevo, en lugar de un fondo negro."""
         self._load_settings()
+        self._keep_frame = keep_frame
+        self._fade_next = keep_frame and fade  # con `fade`, el último fotograma se desvanece sobre el nuevo
         self.path = path
         self._resume_at = 0
         self._reset_display()
@@ -407,10 +553,16 @@ class MediaPlayer(QWidget):
             button.setToolTip(label if self.can_step_frames else tr("Este formato no permite ir de fotograma en fotograma"))
 
     def _open(self, play: bool) -> None:
-        if self.pages.currentWidget() is self.video:
+        if self.pages.currentWidget() is self.video and not getattr(self, "_keep_frame", False):
             self.pages.setCurrentWidget(self.waiting_page)
         self._waiting_frame = self.pages.currentWidget() is self.waiting_page
-        self.player.setSource(QUrl.fromLocalFile(self.path))
+        if getattr(self, "_keep_frame", False) and self.pages.currentWidget() is self.video and self.video.video_item.held is not None:
+            self._cover_last_frame()
+        self._switching = True  # mientras cambia de archivo, Qt dice un instante que no hay vídeo
+        try:
+            self.player.setSource(QUrl.fromLocalFile(self.path))
+        finally:
+            self._switching = False
         if play:
             self.player.play()
         else:
@@ -432,11 +584,42 @@ class MediaPlayer(QWidget):
         self._finish_steps()
         self.player.stop()
         self.player.setSource(QUrl())
+        self.drop_frame_cover()
+        self.video.video_item.forget_frame()  # cerrado: no hay último fotograma que mantener
         self.video.videoSink().setVideoFrame(QVideoFrame())
+
+    def _cover_last_frame(self) -> None:
+        viewport = self.video.viewport()
+        self.frame_cover.setPixmap(viewport.grab())  # antes de cambiar de archivo: todavía se ve el último fotograma
+        self.frame_cover.setGeometry(viewport.rect())
+        self._fade_animation.stop()
+        self._cover_fade.setOpacity(1.0)
+        self.frame_cover.show()
+        self.frame_cover.raise_()
+        self._cover_timer.start()
+
+    def _new_frame_shown(self) -> None:
+        """Ya llega el vídeo nuevo: la foto del anterior se quita, de golpe o desvaneciéndose."""
+        if self.frame_cover.isHidden() or self._fade_animation.state() == QPropertyAnimation.State.Running:
+            return
+        if self._fade_next:
+            self._cover_timer.stop()
+            self._fade_animation.start()
+        else:
+            self.drop_frame_cover()
+
+    def drop_frame_cover(self) -> None:
+        self._cover_timer.stop()
+        self._fade_animation.stop()
+        if not self.frame_cover.isHidden():
+            self.frame_cover.hide()
+            self.frame_cover.clear()
+        self._cover_fade.setOpacity(1.0)
 
     def _frame_arrived(self, frame: QVideoFrame) -> None:
         if not frame.isValid():
             return
+        self._new_frame_shown()  # ya se ve el nuevo: se pinta a la vez que desaparece la foto, sin nada en medio
         if self._waiting_frame and self.has_source:
             self._waiting_frame = False
             self.pages.setCurrentWidget(self.video)
@@ -543,7 +726,8 @@ class MediaPlayer(QWidget):
         self._apply_repeat()
 
     def _apply_repeat(self) -> None:
-        loops = QMediaPlayer.Loops.Infinite if self.repeat_button.isChecked() else QMediaPlayer.Loops.Once
+        repeat = self.repeat_button.isChecked() if self.loops_override is None else self.loops_override
+        loops = QMediaPlayer.Loops.Infinite if repeat else QMediaPlayer.Loops.Once
         self.player.setLoops(loops.value if hasattr(loops, "value") else loops)
 
     def _set_muted(self, checked: bool) -> None:
@@ -564,6 +748,8 @@ class MediaPlayer(QWidget):
         self.play_button.setIcon(themed("mediapause" if playing else "mediaplay"))
         self.stop_button.setIcon(themed("mediastop"))
         self.repeat_button.setIcon(themed("mediarepeat"))
+        if self.pin_button is not None:
+            self.pin_button.setIcon(themed("pin"))
         if self.back_button is not None:
             self.back_button.setIcon(themed("framestepback"))
             self.forward_button.setIcon(themed("framestepforward"))
@@ -661,20 +847,45 @@ class MediaPlayer(QWidget):
         used = SEEK_MIN_WIDTH
         for key, widget in (("play", self.play_button), ("stop", self.stop_button), ("frame_back", self.back_button),
                             ("frame_forward", self.forward_button), ("speed", self.speed_button), ("repeat", self.repeat_button),
-                            ("mute", self.mute_button), ("auto", self.auto_button), ("volume", self.volume)):
+                            ("mute", self.mute_button), ("auto", self.auto_button), ("volume", self.volume), ("pin", self.pin_button)):
             if widget is None:
                 continue
-            if key in removed:
+            if key in removed or (key == "pin" and not self.pin_allowed):
                 widget.setVisible(False)
                 continue
             used += min(widget.sizeHint().width(), widget.maximumWidth()) + spacing
             widget.setVisible(key == "play" or used <= available)
 
+    def set_floating_controls(self, floating: bool) -> None:
+        """En pantalla completa, los controles flotan sobre la parte de abajo del vídeo: mostrarlos u ocultarlos no lo cambia de tamaño."""
+        if floating == self._floating:
+            return
+        self._floating = floating
+        layout = self.layout()
+        if floating:
+            layout.removeWidget(self.controls)
+            self.controls.setAutoFillBackground(True)
+            self.controls.setStyleSheet("QWidget#floatingControls { background: rgba(0, 0, 0, 170); }")
+            self.controls.setObjectName("floatingControls")
+            self._place_controls()
+            self.controls.raise_()
+        else:
+            self.controls.setStyleSheet("")
+            self.controls.setObjectName("")
+            self.controls.setAutoFillBackground(False)
+            layout.addWidget(self.controls)
+        self._fit_controls()
+
+    def _place_controls(self) -> None:
+        if self._floating:
+            height = self.controls.sizeHint().height() + 8
+            self.controls.setGeometry(0, self.height() - height, self.width(), height)
+
     def _arrange_controls(self) -> None:
         """Coloca los controles en el orden elegido. La barra de progreso se lleva el espacio que sobre."""
         widgets = {"play": self.play_button, "stop": self.stop_button, "repeat": self.repeat_button, "speed": self.speed_button,
                    "frame_back": self.back_button, "frame_forward": self.forward_button, "auto": self.auto_button,
-                   "mute": self.mute_button, "volume": self.volume}
+                   "mute": self.mute_button, "volume": self.volume, "pin": self.pin_button}
         layout = self.controls.layout()
         while layout.count():
             layout.takeAt(0)
@@ -732,6 +943,29 @@ class MediaPlayer(QWidget):
             if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
                 self.player.setPosition(self.segments[added].start)  # se oye el bucle en cuanto se cierra
         self._segments_changed()
+
+    def move_segment_edge(self, index: int, edge: str, position: int) -> None:
+        """Corrige el inicio o el fin de un segmento. No pisa a sus vecinos ni lo deja más corto que un fotograma."""
+        moved = marks.move_edge(self.segments, index, edge, position, self.player.duration() or None)
+        if [(s.start, s.end) for s in moved] != [(s.start, s.end) for s in self.segments]:
+            self.segments = moved
+            self._segments_changed()
+
+    def _edge_dragged(self, index: int, edge: str, position: int) -> None:
+        """Al arrastrar un borde en la barra, el vídeo enseña ese fotograma: así se coloca donde hace falta."""
+        self.move_segment_edge(index, edge, position)
+        if 0 <= index < len(self.segments):
+            segment = self.segments[index]
+            self.player.setPosition(segment.start if edge == "start" else max(segment.start, segment.end - 1))
+
+    def edge_here(self, edge: str, index: int | None = None) -> None:
+        """El inicio o el fin de un segmento, a la posición actual. Sin `index`, el segmento en que se está; fuera de todos,
+        el siguiente para el inicio y el anterior para el fin."""
+        position = self.player.position()
+        if index is None:
+            index = marks.edge_target(self.segments, position, edge)
+        if index is not None:
+            self.move_segment_edge(index, edge, position)
 
     def remove_segment(self, index: int) -> None:
         if 0 <= index < len(self.segments):
@@ -795,16 +1029,24 @@ class MediaPlayer(QWidget):
             self.player.setPosition(marks.chosen(self.segments)[0][0])  # un segmento que llega hasta el final: el vídeo se detendría
             self.player.play()
             return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self.finished.emit()
         if self._resume_at and status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             self.player.setPosition(self._resume_at)
             self._resume_at = 0
+        if status == QMediaPlayer.MediaStatus.LoadedMedia and not self.player.hasVideo():
+            self._show_page(False)  # cargado y de verdad sin vídeo: es audio
         if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             if self._playback_rate != 1.0:
                 self.player.setPlaybackRate(self._playback_rate)
 
     def _show_page(self, has_video: bool) -> None:
+        loading = getattr(self, "_switching", False) or self.player.mediaStatus() == QMediaPlayer.MediaStatus.LoadingMedia
+        if not has_video and loading:
+            return  # al cambiar de archivo Qt avisa un instante de que no hay vídeo: sería un destello; se decide al cargar
         if not has_video:
             self._waiting_frame = False
+            self.drop_frame_cover()
             self.pages.setCurrentWidget(self.audio_page)
         elif not self._waiting_frame:
             self.pages.setCurrentWidget(self.video)
@@ -826,4 +1068,5 @@ class MediaPlayer(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._fit_cover()
+        self._place_controls()
         self._fit_controls()

@@ -5,38 +5,89 @@ Se importa al abrir el primer vídeo, porque iniciar Qt Multimedia lleva tiempo.
 from __future__ import annotations
 
 import os
+import time
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, Qt
-from PySide6.QtGui import QAction, QActionGroup, QTransform
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtMultimedia import QMediaPlayer, QtVideo, QVideoFrame
-from PySide6.QtWidgets import (QDockWidget, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                                QPushButton, QStackedWidget, QToolBar,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME
-from ..core import ai_metadata, bar_buttons, segments as marks
+from ..core import ai_metadata, area_path, bar_buttons, segments as marks
 from ..core.listing import format_size
 from . import image_ops, theme
 from .ai_prompt_dock import AIPromptDock
 from .open_external import open_externally
 from .background import run_bg
 from .clip_export import ClipExportDialog, find_ffmpeg, run_export
+from .crop_overlay import CropOverlay
+from .window_state import enter_fullscreen, leave_fullscreen
 from .icons import app_icon, themed
 from .media_player import MediaPlayer, format_position
+from .playlist import PlaylistDock, next_index
 from .shell_menu import tidy_separators
-from ..core.i18n import tr
+from ..core.i18n import N_, tr
 
 SEEK_STEP_MS = 5000
+PIN_KEY = "video_fullscreen_controls_pinned"
+# Proporciones del área, en grupos: sin grupo, «Libre» (sin proporción) y el cuadrado; después las horizontales y las verticales.
+ASPECT_GROUPS = (
+    ("", (("free", N_("Libre"), None), ("1:1", N_("Cuadrado"), 1.0))),
+    (N_("Horizontal"), (("16:9", N_("Panorámico"), 16 / 9), ("21:9", N_("Ultrapanorámico"), 21 / 9), ("4:3", N_("Clásico"), 4 / 3),
+                        ("3:2", N_("Estándar"), 3 / 2), ("5:4", N_("Paisaje"), 5 / 4))),
+    (N_("Vertical"), (("9:16", N_("Historia de redes sociales"), 9 / 16), ("4:5", N_("Publicación de redes sociales"), 4 / 5),
+                      ("3:4", N_("Tradicional"), 3 / 4), ("2:3", N_("Retrato"), 2 / 3), ("10:16", N_("Retrato alargado"), 10 / 16))),
+)
+ASPECTS = tuple(aspect for _title, group in ASPECT_GROUPS for aspect in group)
+
+
+def aspect_icon(aspect: float | None, color: str) -> QIcon:
+    """Un rectángulo con la forma de la proporción; sin proporción, un cuadrado de trazos."""
+    side, ratio = 16, 2  # dibujado al doble, para que se vea nítido en pantallas con escala
+    pixmap = QPixmap(side * ratio, side * ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor(color), 1.5 * ratio)
+    if aspect is None:
+        pen.setStyle(Qt.PenStyle.DashLine)
+        aspect = 1.0
+    painter.setPen(pen)
+    room = (side - 2) * ratio
+    width, height = (room, room / aspect) if aspect >= 1 else (room * aspect, room)
+    painter.drawRoundedRect(QRectF((side * ratio - width) / 2, (side * ratio - height) / 2, width, height), ratio, ratio)
+    painter.end()
+    return QIcon(pixmap)
+CONTROLS_EDGE_PX = 90  # en pantalla completa, los controles aparecen al acercar el ratón a esta distancia del borde de abajo
+CONTROLS_HIDE_S = 0.35  # y se ocultan este tiempo después de alejarlo
+CONTROLS_CHECK_MS = 80
 # Sin texto aunque los demás lo lleven: se entienden por el icono, y con texto los del segmento ocupaban media barra.
-ICON_ONLY = {"previous", "next", "segment_start", "segment_end", "segment_loop", "export_segment", "segment_list"}
-SEGMENT_MENU = ("segment_start", "segment_end", None, "segment_loop", "segment_prev", "segment_next", None, "segment_remove",
+ICON_ONLY = {"previous", "next", "segment_start", "segment_end", "segment_loop", "export_segment", "segment_list", "playlist", "area"}
+SEGMENT_MENU = ("segment_start", "segment_end", None, "segment_start_here", "segment_end_here", None, "segment_loop", "segment_prev", "segment_next", None, "segment_remove",
                 "segment_clear", None, "segment_list", "export_segment")
-SEGMENT_ACTIONS = ("segment_loop", "segment_prev", "segment_next", "segment_remove", "segment_clear", "export_segment")  # solo con segmentos
+SEGMENT_ACTIONS = ("segment_loop", "segment_prev", "segment_next", "segment_start_here", "segment_end_here", "segment_remove", "segment_clear",
+                   "export_segment")  # solo con segmentos
 
 
 def _tenths(milliseconds: int) -> str:
     """Hasta las décimas: un segmento se marca fotograma a fotograma, y los segundos se quedan cortos."""
     return f"{format_position(milliseconds)}.{milliseconds % 1000 // 100}"
+
+
+class VideoAreaOverlay(CropOverlay):
+    """La selección de un área, sobre el vídeo. Se guarda en píxeles del vídeo tal como se ve (girado o volteado)."""
+
+    def __init__(self, video) -> None:
+        super().__init__(video.viewport())
+        self.video = video
+
+    def image_on_screen(self) -> QRectF:
+        rect = self.video.sceneRect()
+        if rect.isEmpty():
+            return QRectF()
+        return QRectF(self.video.mapFromScene(rect).boundingRect())
 
 
 class SegmentsDock(QDockWidget):
@@ -58,7 +109,20 @@ class SegmentsDock(QDockWidget):
         self.clear_button = QPushButton(tr("Quitar todos"))
         self.clear_button.clicked.connect(media.clear_segments)
         self.export_button = QPushButton(themed("exportclip"), tr("Exportar…"))
+        # Corregir un segmento: su inicio o su fin, a la posición del vídeo. Antes se puede afinar fotograma a fotograma.
+        self.start_here_button = QPushButton(themed("segmentstart"), tr("Inicio aquí"))
+        self.start_here_button.setToolTip(tr("El inicio del segmento elegido en la lista pasa a la posición del vídeo (Alt+I)"))
+        self.start_here_button.clicked.connect(lambda: media.edge_here("start", self._chosen_row()))
+        self.end_here_button = QPushButton(themed("segmentend"), tr("Fin aquí"))
+        self.end_here_button.setToolTip(tr("El fin del segmento elegido en la lista pasa a la posición del vídeo (Alt+O)"))
+        self.end_here_button.clicked.connect(lambda: media.edge_here("end", self._chosen_row()))
+        self.list.currentRowChanged.connect(lambda _row: self._update_edge_buttons())
         self.total = QLabel()
+        edges = QHBoxLayout()
+        edges.setContentsMargins(0, 0, 0, 0)
+        edges.addWidget(self.start_here_button)
+        edges.addWidget(self.end_here_button)
+        edges.addStretch(1)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         for button in (self.remove_button, self.clear_button):
@@ -70,6 +134,7 @@ class SegmentsDock(QDockWidget):
         column.setContentsMargins(6, 4, 6, 6)
         column.addWidget(self.list, 1)
         column.addWidget(self.total)
+        column.addLayout(edges)
         column.addLayout(buttons)
         self.setWidget(content)
         media.segmentChanged.connect(self.refresh)
@@ -97,6 +162,7 @@ class SegmentsDock(QDockWidget):
                            tr("Marca el inicio con I y el fin con O; puedes marcar varios"))
         for button in (self.remove_button, self.clear_button):
             button.setEnabled(bool(segments))
+        self._update_edge_buttons()
         self.export_button.setEnabled(bool(chosen))
 
     def show_current(self, position: int) -> None:
@@ -108,6 +174,15 @@ class SegmentsDock(QDockWidget):
     def _item_changed(self, item: QListWidgetItem) -> None:
         if not self._filling:
             self.media.set_segment_chosen(self.list.row(item), item.checkState() == Qt.CheckState.Checked)
+
+    def _chosen_row(self) -> int | None:
+        """El segmento elegido en la lista; sin ninguno, el que toque según la posición del vídeo."""
+        row = self.list.currentRow()
+        return row if 0 <= row < len(self.media.segments) and self.list.item(row).isSelected() else None
+
+    def _update_edge_buttons(self) -> None:
+        for button in (self.start_here_button, self.end_here_button):
+            button.setEnabled(bool(self.media.segments))
 
     def remove_selected(self) -> None:
         for row in sorted((self.list.row(item) for item in self.list.selectedItems()), reverse=True):
@@ -179,6 +254,31 @@ class VideoViewer(QMainWindow):
         self.segments_dock.hide()
         self._segments_dock_offered = False  # se abre sola la primera vez que hay más de un segmento; luego, como la deje el usuario
         self.segments_dock.export_button.clicked.connect(lambda: self.export_segment())
+        # La lista de reproducción: mientras está activa, es la lista del visor (Re Pág y Av Pág la recorren).
+        self.playlist_dock = PlaylistDock(config, self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.playlist_dock)
+        self.playlist_dock.hide()
+        self.playlist_dock.playRequested.connect(self.go_to_index)
+        self.playlist_dock.changed.connect(self._playlist_changed)
+        self.playlist_dock.mode.currentIndexChanged.connect(lambda _index: self._apply_playlist_mode())
+        self.playlist_dock.visibilityChanged.connect(self._playlist_dock_visibility)
+        self._folder_paths: list[str] | None = None  # la lista de la carpeta, guardada mientras se usa la de reproducción
+        self.media.finished.connect(self._media_finished)
+        # En pantalla completa, los controles se ocultan y vuelven al acercar el ratón abajo, salvo si se fijan.
+        self._controls_timer = QTimer(self, interval=CONTROLS_CHECK_MS)
+        self._controls_timer.timeout.connect(self._check_controls)
+        self._controls_seen = 0.0
+        self.media.pin_button.setChecked(bool(config.get(PIN_KEY, False)))
+        self.media.pinToggled.connect(self._pin_controls)
+        # Un área del vídeo, para exportar solo esa parte o guardar ese trozo del fotograma.
+        self.area = VideoAreaOverlay(self.media.video)
+        self.area.hide()
+        self.area.selectionChanged.connect(self._area_changed)
+        # Si el área se mueve con el vídeo: dónde está en algunos momentos (milisegundo, x, y); entre ellos va en línea recta.
+        self.area_keys: list[area_path.Key] = []
+        self._area_size: tuple[int, int] | None = None
+        self._placing_area = False  # la mueve el vídeo, no el usuario
+        self.media.video.videoSink().videoFrameChanged.connect(lambda _frame: self._follow_area())
 
         self.actions_by_key: dict[str, QAction] = {}
         self._icons: dict[str, str] = {}
@@ -198,15 +298,6 @@ class VideoViewer(QMainWindow):
         w = int(self.config.get("viewer_default_width", 1040))
         h = int(self.config.get("viewer_default_height", 720))
         self.resize(w, h)
-
-    def closeEvent(self, event) -> None:
-        if self.config.get("viewer_window_mode", "remember") == "remember":
-            if not self.isFullScreen() and not self.isMinimized():
-                geom_str = bytes(self.saveGeometry().toHex()).decode()
-                self.config["viewer_geometry"] = geom_str
-                if self.host is not None and hasattr(self.host, "config"):
-                    self.host.config["viewer_geometry"] = geom_str
-        super().closeEvent(event)
 
     # ---------------------------------------------------------------- interfaz
     def _action(self, key: str, label: str, icon: str, slot, shortcut: str = "", checkable: bool = False) -> None:
@@ -239,23 +330,58 @@ class VideoViewer(QMainWindow):
         add("reset_orientation", tr("Restablecer orientación"), "", media.reset_orientation, "0")
         add("repeat", tr("Repetir"), "mediarepeat", media.toggle_repeat, checkable=True)
         add("mute", tr("Silenciar"), "mediamuted", media.toggle_mute, "M", checkable=True)
-        add("save_frame", tr("Guardar fotograma…"), "saveframe", self.save_frame, "Ctrl+S")
+        add("save_frame", tr("Guardar fotograma…"), "saveframe", self.save_frame_or_area, "Ctrl+S")
+        add("save_area", tr("Guardar área seleccionada…"), "savecrop", lambda: self.save_frame(area_only=True), "Ctrl+Shift+S")
+        add("area", tr("Seleccionar un área"), "crop", lambda: self.set_area_active(not self.area.isVisible()), "A", True)
+        add("area_clear", tr("Quitar el área"), "", lambda: self.set_area_active(False))
+        add("area_motion", tr("Mover el área con el vídeo"), "", lambda: self.set_area_motion(not self.area_keys), "K", True)
+        add("area_key_remove", tr("Quitar la posición del área de este momento"), "", self.remove_area_key, "Shift+K")
+        self.area_menu = QMenu(tr("Proporción y movimiento del área"), self)
+        self._aspect_group = QActionGroup(self.area_menu)
+        self._aspect_actions: list[tuple[QAction, float | None]] = []
+        for title, group in ASPECT_GROUPS:
+            if title:
+                self.area_menu.addAction(self._menu_heading(tr(title)))
+            for key, label, value in group:
+                text = tr(label) if key == "free" else f"{key}   {tr(label)}"
+                choice = self.area_menu.addAction(text, lambda v=value: self.set_area_aspect(v))
+                choice.setCheckable(True)
+                choice.setChecked(key == "free")
+                self._aspect_group.addAction(choice)
+                self._aspect_actions.append((choice, value))
+        self.area_menu.addAction(self._menu_heading(tr("Movimiento")))
+        self.area_menu.addAction(self.actions_by_key["area_motion"])
+        self.area_menu.addAction(self.actions_by_key["area_key_remove"])
+        # Con un área elegida, el botón de guardar el fotograma despliega las dos opciones: entero o solo el área.
+        self.save_menu = QMenu(self)
+        self._save_whole = self.save_menu.addAction(tr("Guardar el fotograma completo…"), self.save_frame)
+        self._save_part = self.save_menu.addAction(tr("Guardar área seleccionada…"), lambda: self.save_frame(area_only=True))
+        self._menu_icons()
         add("segment_start", tr("Marcar el inicio del segmento"), "segmentstart", media.mark_segment_start, "I")
         add("segment_end", tr("Marcar el fin del segmento"), "segmentend", media.mark_segment_end, "O")
         add("segment_loop", tr("Repetir los segmentos"), "segmentloop", lambda: media.set_loop_segment(not media.loop_segment), "B", True)
         add("segment_prev", tr("Segmento anterior"), "", lambda: media.go_to_segment(-1), "[")
         add("segment_next", tr("Segmento siguiente"), "", lambda: media.go_to_segment(1), "]")
+        add("segment_start_here", tr("Mover aquí el inicio del segmento"), "segmentstart", lambda: media.edge_here("start", self.segments_dock._chosen_row()), "Alt+I")
+        add("segment_end_here", tr("Mover aquí el fin del segmento"), "segmentend", lambda: media.edge_here("end", self.segments_dock._chosen_row()), "Alt+O")
         add("segment_remove", tr("Quitar el segmento actual"), "", media.remove_current_segment, "Shift+I")
         add("segment_clear", tr("Quitar todos los segmentos"), "", media.clear_segments)
         add("segment_list", tr("Lista de segmentos"), "segmentlist", self.toggle_segments_dock, checkable=True)
         add("export_segment", tr("Exportar los segmentos…"), "exportclip", self.export_segment, "Ctrl+E")
         add("ai_prompt", tr("Info de IA"), "comment", self.toggle_prompt_panel, checkable=True)
         add("fullscreen", tr("Pantalla completa"), "fullscreen", self.toggle_fullscreen, "F11", True)
+        add("pin_controls", tr("Fijar los controles en pantalla completa"), "pin", lambda: self.media.pin_button.click(), checkable=True)
+        add("actual_size", tr("Ver a tamaño real"), "zoomactual", self.show_actual_size, "Ctrl+1")
+        add("playlist", tr("Lista de reproducción"), "playlist", self.toggle_playlist, "Ctrl+L", True)
         add("reveal", tr("Mostrar en el panel"), "folder", self.reveal_current)
         add("open_system", tr("Abrir con la aplicación del sistema"), "", self.open_with_system)
         add("close", tr("Cerrar"), "", self.close)
         self.actions_by_key["reveal"].setEnabled(self.host is not None)
         self.actions_by_key["save_frame"].setEnabled(False)
+        self.actions_by_key["save_area"].setEnabled(False)
+        self.actions_by_key["area_clear"].setEnabled(False)
+        self.actions_by_key["area_motion"].setEnabled(False)
+        self.actions_by_key["area_key_remove"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setEnabled(False)
         self.actions_by_key["ai_prompt"].setVisible(False)
         for key in SEGMENT_ACTIONS:
@@ -304,7 +430,17 @@ class VideoViewer(QMainWindow):
             segment_menu.addSeparator() if key is None else segment_menu.addAction(by_key[key])
         menu.addSeparator()
         menu.addAction(by_key["save_frame"])
+        menu.addAction(by_key["area"])
+        menu.addMenu(self.area_menu)
+        if self.current_area() is not None:
+            menu.addAction(by_key["area_motion"])
+            menu.addAction(by_key["save_area"])
+            menu.addAction(by_key["area_clear"])
+        menu.addSeparator()
+        menu.addAction(by_key["playlist"])
+        menu.addAction(by_key["actual_size"])
         menu.addAction(by_key["fullscreen"])
+        menu.addAction(by_key["pin_controls"])
         return menu
 
     def _show_video_context_menu(self, pos: QPoint) -> None:
@@ -314,13 +450,14 @@ class VideoViewer(QMainWindow):
     def _build_menus(self) -> None:
         by_key = self.actions_by_key
         bar = self.menuBar()
-        for title, keys in ((tr("&Archivo"), ("save_frame", "export_segment", None, "open_system", "reveal", None, "close")),
+        for title, keys in ((tr("&Archivo"), ("save_frame", "save_area", "export_segment", None, "open_system", "reveal", None, "close")),
                             (tr("&Reproducción"), ("play", "stop", None, "frame_back", "frame_forward", None,
                                                    "seek_back", "seek_forward", None, "speed", None,
                                                    "rotate_right", "rotate_left", "flip_h", "flip_v", "reset_orientation", None,
                                                    "repeat", "mute")),
                             (tr("&Segmentos"), SEGMENT_MENU),
-                            (tr("&Ver"), ("previous", "next", None, "fullscreen", None, "ai_prompt"))):
+                            (tr("&Ver"), ("previous", "next", None, "playlist", None, "area", "area_menu", "area_motion", "area_key_remove", "area_clear", None, "actual_size", "fullscreen",
+                                          "pin_controls", None, "ai_prompt"))):
             menu = bar.addMenu(title)
             for key in keys:
                 if key is None:
@@ -328,6 +465,8 @@ class VideoViewer(QMainWindow):
                 elif key == "speed":
                     speed_menu = menu.addMenu(tr("Velocidad de reproducción"))
                     self._populate_speed_menu(speed_menu)
+                elif key == "area_menu":
+                    menu.addMenu(self.area_menu)
                 else:
                     menu.addAction(by_key[key])
 
@@ -380,6 +519,7 @@ class VideoViewer(QMainWindow):
                     else:
                         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         tidy_separators(self.toolbar)
+        self._attach_button_menus()
         self.media.apply_bar_buttons()
         ext = self.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
         if ext is not None:
@@ -398,7 +538,9 @@ class VideoViewer(QMainWindow):
             pt = ext_btn.mapToGlobal(QPoint(0, ext_btn.height()))
             menu.exec(pt)
 
-    def eventFilter(self, watched, event) -> bool:
+    def _toolbar_overflow_event(self, watched, event) -> bool:
+        """El botón » de la barra, cuando no caben todos: una lista con los que faltan, como en el visor de imágenes,
+        en lugar de la fila de más que pone Qt."""
         kind = event.type()
         toolbar = getattr(self, "toolbar", None)
         if toolbar is not None and watched is toolbar:
@@ -413,14 +555,14 @@ class VideoViewer(QMainWindow):
             if kind == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self._show_toolbar_overflow_menu(watched)
                 return True
-        return super().eventFilter(watched, event)
+        return False
 
     def _build_status_bar(self) -> None:
         self.status_labels: dict[str, QLabel] = {}
         bar = self.statusBar()
         bar.setSizeGripEnabled(True)
         bar.setStyleSheet("QStatusBar::item { border: none; }")  # los separadores ya son propios
-        for position, key in enumerate(("name", "position", "format", "size", "time", "segment", "ai")):
+        for position, key in enumerate(("name", "position", "format", "size", "time", "segment", "area", "ai")):
             if position:
                 line = QFrame()
                 line.setFrameShape(QFrame.Shape.VLine)
@@ -433,6 +575,10 @@ class VideoViewer(QMainWindow):
             self.status_labels[key] = label
         self.status_labels["ai"].setCursor(Qt.CursorShape.PointingHandCursor)
         self.status_labels["ai"].mousePressEvent = lambda _e: self.toggle_prompt_panel() if self.actions_by_key["ai_prompt"].isEnabled() else None
+        resolution = self.status_labels["format"]
+        resolution.setCursor(Qt.CursorShape.PointingHandCursor)
+        resolution.setToolTip(tr("Ver el vídeo a su tamaño real: la ventana se ajusta a su resolución, o se maximiza si no cabe (Ctrl+1)"))
+        resolution.mousePressEvent = lambda _e: self.show_actual_size()
 
     def _on_prompt_dock_visibility_changed(self, visible: bool) -> None:
         if "ai_prompt" in self.actions_by_key:
@@ -463,12 +609,22 @@ class VideoViewer(QMainWindow):
             self.actions_by_key[key].setIcon(themed(icon))
         self.media.apply_icons()
         self.segments_dock.remove_button.setIcon(themed("delete"))
+        self.playlist_dock.apply_icons()
+        self._menu_icons()
+
+    def _menu_icons(self) -> None:
+        color = theme.current().text
+        for choice, value in self._aspect_actions:
+            choice.setIcon(aspect_icon(value, color))
+        self._save_whole.setIcon(themed("saveframe"))
+        self._save_part.setIcon(themed("savecrop"))
         self.segments_dock.export_button.setIcon(themed("exportclip"))
 
     # ---------------------------------------------------------------- archivo
     @property
     def current_path(self) -> str:
-        return self.paths[self.index] if self.paths else ""
+        """Lo que se está viendo. Puede no estar en la lista de reproducción: si se quitó de ella o se vació, sigue sonando."""
+        return self.paths[self.index] if 0 <= self.index < len(self.paths) else getattr(self, "_now_playing", "")
 
     def load_current(self) -> None:
         path = self.current_path
@@ -518,7 +674,15 @@ class VideoViewer(QMainWindow):
             self.prompt_dock.hide()
 
         self.actions_by_key["save_frame"].setEnabled(False)
-        self.media.load(path, True)
+        if self.area.isVisible():
+            self.set_area_active(False)  # el área era del vídeo anterior
+        self._apply_playlist_mode()  # antes de cargar: si es «repetir el archivo», ya se repite
+        changing = self.playlist_active() and getattr(self, "_now_playing", "") not in ("", path)
+        self._now_playing = path
+        # De un vídeo a otro de la lista, sin pasar por negro; con la transición suave, uno se desvanece sobre el otro.
+        self.media.load(path, True, keep_frame=changing, fade=changing and self.playlist_dock.crossfade.isChecked())
+        if self.playlist_active():
+            self.playlist_dock.show_list(self.paths, self.index)
         for key in ("frame_back", "frame_forward"):
             self.actions_by_key[key].setEnabled(self.media.can_step_frames)
         if self.host is not None:
@@ -528,6 +692,136 @@ class VideoViewer(QMainWindow):
         if len(self.paths) > 1:
             self.index = (self.index + delta) % len(self.paths)
             self.load_current()
+
+    def go_to_index(self, index: int) -> None:
+        if 0 <= index < len(self.paths):
+            self.index = index
+            self.load_current()
+
+    # ---------------------------------------------------------------- lista de reproducción
+    def playlist_active(self) -> bool:
+        return self._folder_paths is not None
+
+    def toggle_playlist(self) -> None:
+        if self.playlist_active():
+            self.playlist_dock.hide()  # al ocultarse se desactiva
+        else:
+            self._start_playlist()
+        self.actions_by_key["playlist"].setChecked(self.playlist_active())
+
+    def _start_playlist(self) -> None:
+        """Empieza con lo que se está viendo; lo demás se suelta en ella."""
+        current = self.current_path
+        self._folder_paths = list(self.paths)
+        self._shuffle_played: set[str] = set()
+        self.paths, self.index = ([current] if current else []), 0
+        self.playlist_dock.show_list(self.paths, self.index)
+        self.playlist_dock.show()
+        self._apply_playlist_mode()
+        self._show_position()
+
+    def _stop_playlist(self) -> None:
+        """Vuelve a la lista de la carpeta, sin cortar lo que se está viendo."""
+        current, folder = self.current_path, self._folder_paths or []
+        self._folder_paths = None
+        self.paths = folder if current in folder or not current else [current] + folder
+        self.index = self.paths.index(current) if current in self.paths else 0
+        self._apply_playlist_mode()
+        self.actions_by_key["playlist"].setChecked(False)
+        self._show_position()
+
+    def _playlist_dock_visibility(self, visible: bool) -> None:
+        if not visible and self.playlist_active() and not self.isMinimized() and not getattr(self, "_closing", False):
+            self._stop_playlist()
+
+    def _playlist_changed(self, paths: list[str]) -> None:
+        """Lo que suena sigue sonando, también si se quita de la lista o se vacía: al terminar, sigue la lista."""
+        if not self.playlist_active():
+            return
+        current = self.current_path
+        self.paths = paths
+        self.index = paths.index(current) if current in paths else -1
+        self.playlist_dock.show_list(self.paths, self.index)
+        self._show_position()
+
+    def _show_position(self) -> None:
+        self.status_labels["position"].setText(f"{self.index + 1 if self.index >= 0 else '–'}/{len(self.paths)}")
+
+    def _apply_playlist_mode(self) -> None:
+        self.media.loops_override = (self.playlist_dock.current_mode == "repeat_one") if self.playlist_active() else None
+        self.media._apply_repeat()
+
+    def _media_finished(self) -> None:
+        if not self.playlist_active():
+            return
+        dock = self.playlist_dock
+        if self.current_path:
+            self._shuffle_played.add(self.current_path)
+        played = {index for index, path in enumerate(self.paths) if path in self._shuffle_played}
+        following = next_index(dock.current_mode, self.index, len(self.paths), dock.shuffled, played)
+        if following is None or following == self.index:
+            return
+        if self.paths[following] in self._shuffle_played:  # en aleatorio ya sonaron todos: vuelta a empezar
+            self._shuffle_played.clear()
+        self.go_to_index(following)
+
+    # ---------------------------------------------------------------- tamaño real
+    def video_size(self) -> QSize | None:
+        """El tamaño del vídeo tal como se ve: girado 90° o 270°, ancho y alto se cambian."""
+        frame = self.media.current_frame()
+        if not frame.isValid():
+            return None
+        width, height = frame.width(), frame.height()
+        rotated = frame.rotation() in (QtVideo.Rotation.Clockwise90, QtVideo.Rotation.Clockwise270)
+        if rotated != (self.media.rotation in (90, 270)):
+            width, height = height, width
+        return QSize(width, height)
+
+    def show_actual_size(self) -> None:
+        """La ventana, a la medida para ver el vídeo a su resolución. Si no cabe en la pantalla, maximizada."""
+        size = self.video_size()
+        if size is None:
+            return
+        if self.isFullScreen():
+            self.toggle_fullscreen()
+        if self.isMaximized():
+            self.showNormal()
+        shown = self.media.video.size()
+        target = self.size() + (size - shown)  # lo demás (barras, controles, paneles) se queda como está
+        frame = self.frameGeometry().size() - self.geometry().size()  # el marco y la barra de título de la ventana
+        area = (self.screen() or self.windowHandle().screen()).availableGeometry()
+        if target.width() + frame.width() > area.width() or target.height() + frame.height() > area.height():
+            self.showMaximized()
+            return
+        self.resize(target)
+        place = self.frameGeometry()
+        place.moveLeft(min(max(area.left(), place.left()), area.right() - place.width()))  # que no se salga de la pantalla
+        place.moveTop(min(max(area.top(), place.top()), area.bottom() - place.height()))
+        self.move(place.topLeft())
+
+    # ---------------------------------------------------------------- controles en pantalla completa
+    def _pin_controls(self, pinned: bool) -> None:
+        self.config[PIN_KEY] = pinned
+        self.actions_by_key["pin_controls"].setChecked(pinned)
+        self._check_controls()
+
+    def _check_controls(self) -> None:
+        """Mientras está en pantalla completa: los controles se ven cerca del borde de abajo, o siempre si están fijados."""
+        controls = self.media.controls
+        if not self.isFullScreen():
+            self._controls_timer.stop()
+            controls.show()
+            return
+        position = self.media.mapFromGlobal(QCursor.pos())
+        near = 0 <= position.x() <= self.media.width() and self.media.height() - CONTROLS_EDGE_PX <= position.y() <= self.media.height()
+        busy = self.media.seek.isSliderDown() or QApplication.activePopupWidget() is not None
+        now = time.monotonic()
+        if self.media.pin_button.isChecked() or near or busy:
+            self._controls_seen = now
+            controls.show()
+            controls.raise_()
+        elif controls.isVisible() and now - self._controls_seen > CONTROLS_HIDE_S:
+            controls.hide()
 
     def _failed(self, message: str) -> None:
         self.media.clear()
@@ -544,12 +838,125 @@ class VideoViewer(QMainWindow):
         self.actions_by_key["save_frame"].setEnabled(frame.isValid())
         self._show_format()
 
+    # ---------------------------------------------------------------- área
+    def current_area(self) -> QRect | None:
+        """El área elegida, en píxeles del vídeo tal como se ve, o None."""
+        return QRect(self.area.selection) if self.area.isVisible() and not self.area.selection.isEmpty() else None
+
+    def set_area_active(self, active: bool) -> None:
+        size = self.video_size() if active else None
+        if active and size is None:
+            active = False  # sin fotograma no hay sobre qué elegir
+        if active:
+            if self.area.image_size != size:
+                self.area.image_size = size
+                self.area.selection = QRect()
+                self._set_area_keys([])  # eran de otro tamaño u orientación
+            self.area.setGeometry(self.media.video.viewport().rect())
+            self.area.show()
+            self.area.raise_()
+            if self.area.selection.isEmpty() and self.area.aspect is not None:
+                self.area.set_selection(self.area.fitted(self.area.aspect))
+        else:
+            self._set_area_keys([])
+            self.area.hide()
+            self.area.set_selection(QRect())
+        self.actions_by_key["area"].setChecked(active)
+        self._area_changed()
+
+    def set_area_aspect(self, aspect: float | None) -> None:
+        """Con una proporción, la selección se ajusta a ella (o se crea, centrada y lo más grande posible)."""
+        self.area.aspect = aspect
+        if not self.area.isVisible():
+            self.set_area_active(True)
+        if aspect is not None and self.area.isVisible():
+            self.area.set_selection(self.area.fitted(aspect))
+
+    # ---------------------------------------------------------------- área que se mueve
+    def _now_ms(self) -> int:
+        return max(0, self.media.player.position())
+
+    def _key_tolerance(self) -> int:
+        """Medio fotograma: dos posiciones más cerca que eso son la misma."""
+        return max(1, round(self.media.frame_interval_us() / 2000))
+
+    def set_area_motion(self, on: bool) -> None:
+        """Al activarlo, donde está ahora el área es su primera posición. Después, moverla en otro momento añade otra."""
+        if on and not self.area.isVisible():
+            self.set_area_active(True)
+        area = self.current_area()
+        if on and area is not None:
+            self._area_size = (area.width(), area.height())
+            self._set_area_keys([(self._now_ms(), area.x(), area.y())])
+        else:
+            self._set_area_keys([])
+
+    def remove_area_key(self) -> None:
+        self._set_area_keys(area_path.remove_key(self.area_keys, self._now_ms(), self._key_tolerance()))
+        self._follow_area()
+
+    def _set_area_keys(self, keys: list) -> None:
+        self.area_keys = list(keys)
+        self.actions_by_key["area_motion"].setChecked(bool(keys))
+        self.actions_by_key["area_key_remove"].setEnabled(bool(keys))
+        self.media.seek.area_keys = [key[0] for key in keys]
+        self.media.seek.update()
+        self._show_area_status()
+
+    def _follow_area(self) -> None:
+        """Con el área en movimiento, se coloca donde toca en el momento que se ve. No mientras se arrastra."""
+        if not self.area_keys or not self.area.isVisible() or self.area._grabbed or self._area_size is None:
+            return
+        x, y = area_path.position_at(self.area_keys, self._now_ms())
+        place = QRect(x, y, *self._area_size)
+        if place != self.area.selection:
+            self._placing_area = True
+            try:
+                self.area.set_selection(place)
+            finally:
+                self._placing_area = False
+
+    def _record_area_move(self, area: QRect) -> None:
+        """El usuario ha movido o cambiado el área: si cambia de tamaño, cambia en todas las posiciones; si se mueve, queda
+        fijada ahí en este momento."""
+        size = (area.width(), area.height())
+        keys = self.area_keys
+        if self._area_size is not None and size != self._area_size:
+            frame = self.area.image_size
+            keys = area_path.resized(keys, self._area_size, size, (frame.width(), frame.height()))
+        self._area_size = size
+        now = self._now_ms()
+        if area_path.position_at(keys, now) != (area.x(), area.y()):
+            keys = area_path.set_key(keys, now, area.x(), area.y(), self._key_tolerance())
+        if keys != self.area_keys:
+            self._set_area_keys(keys)
+
+    def _show_area_status(self) -> None:
+        area = self.current_area()
+        text = tr("Área: {width} x {height}", width=area.width(), height=area.height()) if area is not None else ""
+        if area is not None and self.area_keys:
+            text += tr(" · {count} posiciones", count=len(self.area_keys)) if len(self.area_keys) != 1 else tr(" · 1 posición")
+        self.status_labels["area"].setText(text)
+
+    def _area_changed(self) -> None:
+        area = self.current_area()
+        if area is not None and self.area_keys and not self._placing_area:
+            self._record_area_move(area)
+        for key in ("save_area", "area_clear"):
+            self.actions_by_key[key].setEnabled(area is not None or (key == "area_clear" and self.area.isVisible()))
+        self.actions_by_key["area_motion"].setEnabled(area is not None)
+        self._show_area_status()
+        self._attach_button_menus()
+        self.actions_by_key["export_segment"].setEnabled(bool(marks.chosen(self.media.segments)) or area is not None)
+
     def _on_orientation_changed(self) -> None:
         if "flip_h" in self.actions_by_key:
             self.actions_by_key["flip_h"].setChecked(self.media.is_flipped_horizontal)
         if "flip_v" in self.actions_by_key:
             self.actions_by_key["flip_v"].setChecked(self.media.is_flipped_vertical)
         self._show_format()
+        if self.area.isVisible() and self.area.image_size != self.video_size():
+            self.set_area_active(True)  # girado: el área de antes ya no señala lo mismo
 
     def _show_format(self) -> None:
         frame = self.media.current_frame()
@@ -587,7 +994,7 @@ class VideoViewer(QMainWindow):
             by_key[key].setEnabled(bool(segments))
         by_key["segment_remove"].setEnabled(bool(segments) or self.media.pending_start is not None)
         by_key["segment_loop"].setEnabled(bool(chosen))
-        by_key["export_segment"].setEnabled(bool(chosen))
+        by_key["export_segment"].setEnabled(bool(chosen) or self.current_area() is not None)
         by_key["segment_loop"].setChecked(self.media.loop_segment)
         if len(segments) > 1 and not self._segments_dock_offered:
             self._segments_dock_offered = True
@@ -612,6 +1019,8 @@ class VideoViewer(QMainWindow):
     def export_segment(self) -> None:
         """Guarda los segmentos elegidos como un vídeo nuevo o un GIF: unidos, o cada uno en su archivo. Lo hace FFmpeg, en segundo plano."""
         ranges = marks.chosen(self.media.segments)
+        if not ranges and self.current_area() is not None and self.media.player.duration() > 0:
+            ranges = [(0, self.media.player.duration())]  # sin segmentos, el vídeo entero, solo con el área
         if not ranges or not self.current_path:
             return
         ffmpeg = find_ffmpeg(getattr(self.host, "config", self.config))
@@ -621,7 +1030,8 @@ class VideoViewer(QMainWindow):
         self.media.player.pause()
         media = self.media
         oriented = bool(media.rotation or media.is_flipped_horizontal or media.is_flipped_vertical)
-        dialog = ClipExportDialog(self.current_path, ranges, oriented, self)
+        dialog = ClipExportDialog(self.current_path, ranges, oriented, self, area=self.current_area(),
+                                  area_path=self.area_keys if len(self.area_keys) > 1 else None)
         if dialog.exec() != ClipExportDialog.DialogCode.Accepted:
             return
         options = dialog.options(media.rotation, media.is_flipped_horizontal, media.is_flipped_vertical)
@@ -636,8 +1046,41 @@ class VideoViewer(QMainWindow):
         self.statusBar().showMessage(message, 8000)
 
     # ---------------------------------------------------------------- guardar
-    def save_frame(self) -> None:
-        """Guarda el fotograma que se ve, a la resolución del vídeo, como una imagen PNG."""
+    def save_frame_or_area(self) -> None:
+        """Con un área elegida, se puede guardar el fotograma entero o solo el área."""
+        if self.current_area() is None:
+            self.save_frame()
+            return
+        button = self.toolbar.widgetForAction(self.actions_by_key["save_frame"])
+        if isinstance(button, QToolButton) and button.isVisible() and button.underMouse() and button.menu() is not None:
+            button.showMenu()  # desde el botón, debajo de él, como su flecha
+        else:
+            self.save_menu.exec(QCursor.pos())
+
+    def _menu_heading(self, text: str) -> QWidgetAction:
+        """Un título de grupo en un menú: no se puede elegir."""
+        label = QLabel(text)
+        label.setStyleSheet(f"color: {theme.current().dim}; font-weight: bold; padding: 6px 10px 2px 10px;")
+        heading = QWidgetAction(self)
+        heading.setDefaultWidget(label)
+        heading.setEnabled(False)
+        return heading
+
+    def _attach_button_menus(self) -> None:
+        """Las flechas de los botones de la barra: las proporciones en el del área y, con un área elegida, las dos formas de
+        guardar en el del fotograma. Solo en los botones: en los menús siguen siendo órdenes que se pueden elegir."""
+        for key, menu in (("area", self.area_menu), ("save_frame", self.save_menu if self.current_area() is not None else None)):
+            button = self.toolbar.widgetForAction(self.actions_by_key[key])
+            if not isinstance(button, QToolButton) or button.menu() is menu:
+                continue
+            button.setMenu(menu)
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup if menu is not None else QToolButton.ToolButtonPopupMode.DelayedPopup)
+
+    def save_frame(self, area_only: bool = False) -> None:
+        """Guarda el fotograma que se ve, a la resolución del vídeo, como una imagen PNG. Con `area_only`, solo el área elegida."""
+        area = self.current_area() if area_only else None
+        if area_only and area is None:
+            return
         player = self.media.player
         if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             player.pause()
@@ -657,6 +1100,8 @@ class VideoViewer(QMainWindow):
             t.rotate(self.media.rotation)
         if not t.isIdentity():
             image = image.transformed(t, Qt.TransformationMode.SmoothTransformation)
+        if area is not None:
+            image = image.copy(area)  # el área se eligió sobre el vídeo tal como se ve: girado, si lo está
         target, _filter = QFileDialog.getSaveFileName(self, tr("Guardar fotograma como PNG"),
                                                       image_ops.frame_name(self.current_path, player.position()), tr("Imagen PNG (*.png)"))
         if not target:
@@ -682,17 +1127,26 @@ class VideoViewer(QMainWindow):
         for bar in (self.menuBar(), self.toolbar, self.statusBar()):  # los controles del vídeo se quedan
             bar.setVisible(not entering)
         if entering:
-            self._was_maximized = self.isMaximized()
-            self.showFullScreen()
-        elif self._was_maximized:
-            self.showMaximized()
+            self._was_maximized = enter_fullscreen(self)
         else:
-            self.showNormal()
+            leave_fullscreen(self, self._was_maximized)  # maximizada, vuelve maximizada sin pasar por su tamaño normal
         self.actions_by_key["fullscreen"].setChecked(entering)
+        self.media.pin_allowed = entering  # la chincheta solo se ve en pantalla completa
+        self.media.set_floating_controls(entering)
+        if entering:  # se ven un momento al entrar, para saber que están, y luego se ocultan
+            self._controls_seen = time.monotonic() + 0.6
+            self._controls_timer.start()
+        else:
+            self._controls_timer.stop()
+            self.media.controls.show()
 
     def eventFilter(self, watched, event) -> bool:
+        if self._toolbar_overflow_event(watched, event):
+            return True
         video = getattr(self.media, "video", None)
         is_video = watched is video or (video is not None and watched is getattr(video, "viewport", lambda: None)())
+        if is_video and event.type() == QEvent.Type.Resize and watched is video.viewport():
+            self.area.setGeometry(video.viewport().rect())
         if is_video:
             if event.type() == QEvent.Type.ContextMenu:
                 pos = event.globalPos() if hasattr(event, "globalPos") else self.cursor().pos()

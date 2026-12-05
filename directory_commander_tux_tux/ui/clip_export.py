@@ -21,8 +21,10 @@ from .media_player import format_position
 class ClipExportDialog(QDialog):
     """Qué se guarda y dónde. El nombre propuesto va junto al original, con el tramo o el número de segmentos en el nombre."""
 
-    def __init__(self, source: str, ranges: list[tuple[int, int]], oriented: bool, parent=None) -> None:
+    def __init__(self, source: str, ranges: list[tuple[int, int]], oriented: bool, parent=None, area=None, area_path=None) -> None:
         super().__init__(parent)
+        self.area = area
+        self.area_path = tuple(area_path or ())  # si el área se mueve con el vídeo, sus posiciones
         self.setWindowTitle(tr("Exportar los segmentos") if len(ranges) > 1 else tr("Exportar el segmento"))
         self.source, self.ranges = source, list(ranges)
         total = format_length(sum(end - start for start, end in self.ranges))
@@ -62,6 +64,17 @@ class ClipExportDialog(QDialog):
         self.oriented.setChecked(oriented)
         self.oriented.setVisible(oriented)
         self.oriented.toggled.connect(self._update)
+        if area is None:
+            area_text = ""
+        elif len(self.area_path) > 1:
+            area_text = tr("Solo el área seleccionada, que sigue sus {count} posiciones ({width} x {height})", count=len(self.area_path),
+                           width=area.width(), height=area.height())
+        else:
+            area_text = tr("Solo el área seleccionada ({width} x {height})", width=area.width(), height=area.height())
+        self.only_area = QCheckBox(area_text)
+        self.only_area.setChecked(area is not None)
+        self.only_area.setVisible(area is not None)
+        self.only_area.toggled.connect(self._update)
 
         self.video_options = QWidget()
         video_form = QVBoxLayout(self.video_options)
@@ -99,6 +112,7 @@ class ClipExportDialog(QDialog):
         layout.addWidget(self.video_options)
         layout.addWidget(self.gif_options)
         layout.addWidget(self.oriented)
+        layout.addWidget(self.only_area)
         layout.addWidget(self.where)
         layout.addLayout(target_row)
         layout.addWidget(buttons)
@@ -137,7 +151,7 @@ class ClipExportDialog(QDialog):
     def _update(self) -> None:
         # Copiar sin recodificar no puede girar la imagen, ni unir segmentos cortados en el fotograma exacto.
         joining = len(self.ranges) > 1 and not self.one_per_segment
-        self.fast.setEnabled(not self.oriented.isChecked() and not joining)
+        self.fast.setEnabled(not self.oriented.isChecked() and not joining and not self.only_area.isChecked())
         self.adjustSize()
 
     def _browse(self) -> None:
@@ -178,7 +192,9 @@ class ClipExportDialog(QDialog):
         oriented = self.oriented.isChecked()
         return ClipOptions(kind="gif" if self.extension == "gif" else "video", fast=self.fast.isEnabled() and self.fast.isChecked(),
                            mute=self.mute.isChecked(), fps=self.fps.value(), width=self.gif_width.value(), palette_per_frame=self.per_frame.isChecked(),
-                           rotation=rotation if oriented else 0, flip_h=flip_h and oriented, flip_v=flip_v and oriented)
+                           rotation=rotation if oriented else 0, flip_h=flip_h and oriented, flip_v=flip_v and oriented,
+                           crop=(self.area.x(), self.area.y(), self.area.width(), self.area.height()) if self.area is not None and self.only_area.isChecked() else None,
+                           crop_path=self.area_path if self.area is not None and self.only_area.isChecked() else ())
 
 
 class _Offset:

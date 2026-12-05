@@ -21,11 +21,12 @@ class CropOverlay(QWidget):
     selectionChanged = Signal()
     confirmed = Signal()  # doble clic dentro de la selección
 
-    def __init__(self, label: QLabel) -> None:
+    def __init__(self, label: QWidget) -> None:
         super().__init__(label)
         self.label = label
         self.image_size = QSize()
         self.selection = QRect()
+        self.aspect: float | None = None  # ancho / alto que debe tener la selección; None, libre
         self._grabbed = ""  # "new", "move" o un borde: n, e, s, w y sus esquinas
         self._grabbed_at = QPointF()
         self._start = QRect()
@@ -75,6 +76,50 @@ class CropOverlay(QWidget):
             return vertical + horizontal
         return "move" if area.contains(position) else ""
 
+    def fitted(self, aspect: float | None) -> QRect:
+        """La selección más grande con esa proporción, centrada en la actual o, sin ella, en toda la imagen."""
+        if aspect is None or self.image_size.isEmpty():
+            return QRect(self.selection)
+        base = self.selection if not self.selection.isEmpty() else QRect(QPoint(0, 0), self.image_size)
+        width, height = base.width(), base.height()
+        if abs(width - height * aspect) < 1.5:
+            return QRect(base)  # ya tiene esa forma: volver a ajustarla solo le quitaría un píxel por el redondeo
+        if width / max(1, height) > aspect:
+            width = round(height * aspect)
+        else:
+            height = round(width / aspect)
+        center = base.center()
+        area = QRect(0, 0, width, height)
+        area.moveCenter(center)
+        return self._inside(area)
+
+    def _inside(self, area: QRect) -> QRect:
+        """Movida, sin cambiar de tamaño, para que no se salga de la imagen."""
+        x = max(0, min(area.x(), self.image_size.width() - area.width()))
+        y = max(0, min(area.y(), self.image_size.height() - area.height()))
+        return QRect(x, y, min(area.width(), self.image_size.width()), min(area.height(), self.image_size.height()))
+
+    def _keep_aspect(self, area: QRect) -> QRect:
+        """Con una proporción fija, el alto sigue al ancho (o, si se arrastra arriba o abajo, al revés), desde el lado que no se mueve."""
+        if self.aspect is None or area.isEmpty():
+            return area
+        if self._grabbed in ("n", "s"):
+            width, height = round(area.height() * self.aspect), area.height()
+        else:
+            width, height = area.width(), round(area.width() / self.aspect)
+        limit_w, limit_h = self.image_size.width(), self.image_size.height()
+        if width > limit_w or height > limit_h:  # no cabe: se reduce entera, manteniendo la proporción
+            scale = min(limit_w / max(1, width), limit_h / max(1, height))
+            width, height = int(width * scale), int(height * scale)
+        start, grabbed = self._start, self._grabbed
+        if grabbed == "new":  # «new» no es un borde, aunque lleve sus letras: el lado fijo es el del punto de partida
+            right_fixed, bottom_fixed = area.left() < start.left(), area.top() < start.top()
+        else:
+            right_fixed, bottom_fixed = "w" in grabbed, "n" in grabbed
+        x = area.right() + 1 - width if right_fixed else area.left()
+        y = area.bottom() + 1 - height if bottom_fixed else area.top()
+        return self._inside(QRect(x, y, width, height))
+
     def _dragged_area(self, point: QPointF) -> QRect:
         x, y = round(point.x()), round(point.y())
         if self._grabbed == "new":
@@ -114,7 +159,8 @@ class CropOverlay(QWidget):
     def mouseMoveEvent(self, event) -> None:
         position = event.position()
         if self._grabbed:
-            self.set_selection(self._dragged_area(self.to_image(position)))
+            area = self._dragged_area(self.to_image(position))
+            self.set_selection(area if self._grabbed == "move" else self._keep_aspect(area))
         else:
             self.setCursor(_CURSORS.get(self._zone(position), Qt.CursorShape.CrossCursor))
 

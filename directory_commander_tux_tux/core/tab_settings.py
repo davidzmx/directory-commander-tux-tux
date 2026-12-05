@@ -39,6 +39,7 @@ DEFAULTS: dict = {
     "vertical_width": 128,
     # Opciones
     "show_drive": True,
+    "distinguish_same_names": True,  # dos pestañas del panel que se llaman igual: se añade la carpeta que las distingue
     "show_icons": True,
     "show_index": False,
     "tab_preview": True,  # el aviso de una pestaña muestra cómo se ve su panel

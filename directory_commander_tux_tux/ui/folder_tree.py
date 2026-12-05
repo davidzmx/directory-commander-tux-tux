@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QFileIconProvider, QFrame, QHeaderView, QStyle, Q
                                QTreeWidgetItemIterator)
 
 from ..core import devices as storage, favorites as favorites_tree, remote
-from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, format_size, has_computer_view, is_results, list_dir
+from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, format_percent, format_size, has_computer_view, is_results, list_dir
 from ..core.platform_utils import home_dir
 from . import theme
 from . import drive_watch
@@ -63,8 +63,8 @@ def usage_tooltip(name: str, lines: list[str], total: int | None, free: int | No
     if total:
         rows.append(tr("Tamaño: {total}", total=format_size(total)))
         if free is not None:
-            rows.append(tr("Ocupado: {used} ({percent} %)", used=format_size(total - free), percent=round((total - free) * 100 / total)))
-            rows.append(tr("Libre: {free} ({percent} %)", free=format_size(free), percent=round(free * 100 / total)))
+            rows.append(tr("Ocupado: {used} ({percent} %)", used=format_size(total - free), percent=format_percent(total - free, total)))
+            rows.append(tr("Libre: {free} ({percent} %)", free=format_size(free), percent=format_percent(free, total)))
     return "\n".join(rows)
 
 

@@ -1,13 +1,16 @@
 """Guardar un trozo de un vídeo como un vídeo nuevo o como un GIF animado, con FFmpeg. Sin Qt, para poder probarlo sin interfaz."""
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 
+from . import area_path
 from .fsops import Cancelled
 from .i18n import tr
 
@@ -15,6 +18,9 @@ VIDEO_FORMATS = ("mp4", "mkv", "webm", "mov")
 GIF_FPS = 15
 GIF_WIDTH = 480
 ERROR_LINES = 6  # de lo que escribe FFmpeg al fallar, solo el final dice qué pasó
+# Un filtro más largo que esto va en un archivo: un área que se mueve con cientos de posiciones da una orden más larga de lo
+# que admite Windows (32767 caracteres en total).
+FILTER_IN_FILE = 4000
 
 
 @dataclass
@@ -28,6 +34,8 @@ class ClipOptions:
     flip_h: bool = False
     flip_v: bool = False
     color_matrix: str = ""  # cómo pasar el vídeo a RGB para el GIF: bt709, bt601…; vacío, lo que diga el vídeo
+    crop: tuple[int, int, int, int] | None = None  # x, y, ancho, alto del área elegida, sobre el vídeo ya girado
+    crop_path: tuple[tuple[int, int, int], ...] = ()  # si el área se mueve: sus posiciones (milisegundo, x, y) en el vídeo original
     palette_per_frame: bool = True  # una paleta de 256 colores por fotograma: sin bandas, aunque lo quieto puede temblar un poco
 
 
@@ -97,6 +105,26 @@ def has_audio(ffprobe: str | None, path: str) -> bool:
         return True
 
 
+def _moving(options: ClipOptions) -> bool:
+    return bool(options.crop) and len(options.crop_path) > 1
+
+
+def _picture_filters(options: ClipOptions, offset_ms: int = 0) -> list[str]:
+    """El giro y el volteo, y después el área elegida: el área se eligió sobre el vídeo tal como se veía.
+    Si el área se mueve, su posición es una expresión que FFmpeg calcula en cada fotograma; `offset_ms` es dónde empieza
+    el trozo en el vídeo original."""
+    filters = _orientation_filters(options)
+    if options.crop:
+        x, y, width, height = options.crop
+        width, height = max(2, width - width % 2), max(2, height - height % 2)  # los códecs de vídeo piden medidas pares
+        if _moving(options):
+            path = list(options.crop_path)
+            # Entre comillas: las comas de la expresión no separan filtros.
+            x, y = (f"'{area_path.crop_expression(path, axis, offset_ms)}'" for axis in (1, 2))
+        filters.append(f"crop={width}:{height}:{x}:{y}")
+    return filters
+
+
 def _orientation_filters(options: ClipOptions) -> list[str]:
     """Lo mismo que se ve en el visor: primero el volteo y después el giro, en el sentido de las agujas del reloj."""
     filters = []
@@ -139,9 +167,16 @@ def segments_args(ffmpeg: str, source: str, target: str, ranges: list[tuple[int,
         args += ["-ss", f"{start / 1000:.3f}", "-t", f"{max(1, end - start) / 1000:.3f}", "-i", source]
     args += ["-map_metadata", "-1", "-progress", "pipe:1", "-nostats"]
     sound = audio and not options.mute and options.kind != "gif"
-    inputs = "".join(f"[{i}:v:0]" + (f"[{i}:a:0]" if sound else "") for i in range(len(ranges)))
-    graph = f"{inputs}concat=n={len(ranges)}:v=1:a={int(sound)}[cv]" + ("[ca]" if sound else "")
-    filters = _orientation_filters(options)
+    prepared = ""
+    if _moving(options):
+        # Un área que se mueve sigue el tiempo de cada trozo: se recorta cada uno antes de unirlos.
+        prepared = "".join(f"[{i}:v:0]{','.join(_picture_filters(options, start))}[p{i}];" for i, (start, _end) in enumerate(ranges))
+        video_in = [f"[p{i}]" for i in range(len(ranges))]
+    else:
+        video_in = [f"[{i}:v:0]" for i in range(len(ranges))]
+    inputs = "".join(video_in[i] + (f"[{i}:a:0]" if sound else "") for i in range(len(ranges)))
+    graph = f"{prepared}{inputs}concat=n={len(ranges)}:v=1:a={int(sound)}[cv]" + ("[ca]" if sound else "")
+    filters = [] if _moving(options) else _picture_filters(options)
     if options.kind == "gif":
         return args + ["-filter_complex", graph + ";[cv]" + _gif_chain(options, filters), "-an", "-loop", "0", target]
     graph += f";[cv]{','.join(filters) or 'null'}[v]"
@@ -157,7 +192,7 @@ def clip_args(ffmpeg: str, source: str, target: str, start_ms: int, end_ms: int,
     duration = max(1, end_ms - start_ms)
     args = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-ss", f"{start_ms / 1000:.3f}", "-i", source, "-t", f"{duration / 1000:.3f}",
             "-map_metadata", "-1", "-progress", "pipe:1", "-nostats"]
-    filters = _orientation_filters(options)
+    filters = _picture_filters(options, start_ms)
     if options.kind == "gif":
         return args + ["-filter_complex", _gif_chain(options, filters), "-an", "-loop", "0", target]
     extension = os.path.splitext(target)[1].lstrip(".").lower()
@@ -174,9 +209,50 @@ def clip_args(ffmpeg: str, source: str, target: str, start_ms: int, end_ms: int,
     return args + [target]
 
 
+@functools.lru_cache(maxsize=8)
+def ffmpeg_major(ffmpeg: str) -> int | None:
+    """La versión principal de FFmpeg («ffmpeg version n9.0.1…», «… 6.1.1-3ubuntu5…»). None si no se sabe (una compilación
+    de desarrollo, «N-11234-g…», que es de las nuevas)."""
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        done = subprocess.run([ffmpeg, "-hide_banner", "-version"], capture_output=True, timeout=10, creationflags=flags,
+                              stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(rb"version n?(\d+)\.", done.stdout or b"")
+    return int(found.group(1)) if found else None
+
+
+# Cómo se le da a FFmpeg un filtro escrito en un archivo: desde la 7, «-/opción archivo»; antes, opciones propias, que la 9 ya no tiene.
+_FILE_OPTIONS_OLD = {"-vf": "-filter_script:v", "-filter_complex": "-filter_complex_script"}
+
+
+def with_filter_files(args: list[str], folder: str) -> tuple[list[str], list[str]]:
+    """Los filtros demasiado largos, escritos en archivos dentro de `folder`. Devuelve la orden y los archivos que hay que borrar."""
+    long_ones = [i for i in range(len(args) - 1) if args[i] in _FILE_OPTIONS_OLD and len(args[i + 1]) > FILTER_IN_FILE]
+    if not long_ones:
+        return args, []
+    major = ffmpeg_major(args[0])
+    changed, written = list(args), []
+    for i in long_ones:
+        path = os.path.join(folder, f"filtro-{os.getpid()}-{len(written)}.txt")
+        with open(path, "w", encoding="utf-8") as script:
+            script.write(args[i + 1])
+        written.append(path)
+        changed[i] = _FILE_OPTIONS_OLD[args[i]] if major is not None and major < 7 else "-/" + args[i].lstrip("-")
+        changed[i + 1] = path
+    return changed, written
+
+
 def export_clip(args: list[str], duration_ms: int, sink=None) -> str:
     """Ejecuta la orden con su progreso. Si se cancela o falla, no deja un archivo a medias. Devuelve el archivo creado."""
     target = args[-1]
+    with tempfile.TemporaryDirectory(prefix="dctt-ffmpeg-") as scripts:
+        args, _written = with_filter_files(args, scripts)
+        return _run_export(args, target, duration_ms, sink)
+
+
+def _run_export(args: list[str], target: str, duration_ms: int, sink) -> str:
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     with tempfile.TemporaryFile() as errors:  # en un archivo: una tubería llena bloquearía a FFmpeg
         process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL, creationflags=flags)

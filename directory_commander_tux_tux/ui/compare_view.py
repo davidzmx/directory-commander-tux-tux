@@ -7,7 +7,8 @@ from datetime import datetime
 
 from PySide6.QtCore import QLocale, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QImage, QImageReader, QPainter, QPen, QPixmap, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy,
+                               QStackedLayout, QVBoxLayout, QWidget)
 
 from ..core import file_compare
 from ..core.i18n import tr
@@ -19,6 +20,10 @@ from .model import IMAGE_EXTENSIONS
 _ZOOM_STEP = 1.25
 _MAX_ZOOM = 64.0  # veces lo que ocupa entera
 _DETAIL_LINES = 3
+VIEW_MODES = ("split", "side_by_side", "top_bottom")  # como en el comparador de vídeo
+_DIVIDER_GRAB = 7  # a cuántos píxeles de la línea de la vista dividida se puede arrastrar
+_HANDLE_RADIUS = 16  # la manija redonda de la línea
+DIVIDER_COLOR, DIVIDER_HANDLE = "#38bdf8", "#0284c7"  # los del comparador de vídeo
 _SAME_SHAPE = 0.01  # la misma proporción, salvo redondeos: es la misma foto a otro tamaño
 _NONZERO = bytes([0]) + bytes([255]) * 255  # cualquier valor distinto de cero, a 255
 _DIFF_COLORS = {"dark": {"+": ("#7ee787", "#12261a"), "-": ("#ff9492", "#2d1518"), "@": ("#8ab4f8", "#17233a")},
@@ -220,6 +225,119 @@ class _ImagePane(QWidget):
         self.group.reset_view()
 
 
+class _SplitPane(QWidget):
+    """Las dos imágenes una encima de otra, con una línea que se arrastra: a la izquierda se ve la primera y a la derecha la segunda.
+    La segunda se ajusta al tamaño de la primera, como al compararlas píxel a píxel."""
+
+    def __init__(self, first: QImage, second: QImage, names: tuple[str, str], group: "ImageComparisonView") -> None:
+        super().__init__()
+        self.first, self.second, self.names, self.group = first, second, names, group
+        self.ratio = 0.5
+        self.setMinimumSize(160, 120)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMouseTracking(True)
+        self._dragging: QPointF | None = None
+        self._moving_divider = False
+
+    def image_rect(self) -> QRectF:
+        """Dónde se dibujan las dos, con el zoom y el desplazamiento de la vista."""
+        fit = min(self.width() / max(1, self.first.width()), self.height() / max(1, self.first.height()), 1.0)
+        scale = fit * self.group.zoom_level
+        size_x, size_y = self.first.width() * scale, self.first.height() * scale
+        return QRectF((self.width() - size_x) / 2 + self.group.offset.x(), (self.height() - size_y) / 2 + self.group.offset.y(), size_x, size_y)
+
+    @staticmethod
+    def _fitted(target: QRectF, image: QImage) -> QRectF:
+        """La segunda, con su proporción, centrada en el sitio de la primera: si tiene otra forma, no se deforma."""
+        scale = min(target.width() / max(1, image.width()), target.height() / max(1, image.height()))
+        width, height = image.width() * scale, image.height() * scale
+        return QRectF(target.center().x() - width / 2, target.center().y() - height / 2, width, height)
+
+    def divider_x(self) -> float:
+        area = self.image_rect().intersected(QRectF(self.rect()))
+        return area.left() + area.width() * self.ratio
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(theme.current().panel))
+        target = self.image_rect()
+        divider = self.divider_x()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self.group.zoom_level <= 1)
+        painter.save()
+        painter.setClipRect(QRectF(0, 0, divider, self.height()))
+        painter.drawImage(target, self.first)
+        painter.restore()
+        painter.save()
+        painter.setClipRect(QRectF(divider, 0, self.width() - divider, self.height()))
+        painter.drawImage(self._fitted(target, self.second), self.second)
+        painter.restore()
+        # La misma línea que en el comparador de vídeo: azul con sombra y una manija redonda con flechas en medio.
+        shown = target.intersected(QRectF(self.rect()))
+        top, bottom = shown.top(), shown.bottom()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(0, 0, 0, 180), 4))
+        painter.drawLine(QPointF(divider, top), QPointF(divider, bottom))
+        painter.setPen(QPen(QColor(DIVIDER_COLOR), 2))
+        painter.drawLine(QPointF(divider, top), QPointF(divider, bottom))
+        middle = (top + bottom) / 2
+        painter.setBrush(QColor(DIVIDER_HANDLE))
+        painter.setPen(QPen(QColor("white"), 2))
+        painter.drawEllipse(QPointF(divider, middle), _HANDLE_RADIUS, _HANDLE_RADIUS)
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("white"))
+        painter.drawText(QRectF(divider - 14, middle - 12, 28, 24), Qt.AlignmentFlag.AlignCenter, "◂ ▸")
+        metrics = painter.fontMetrics()
+        for text, left in ((self.names[0], True), (self.names[1], False)):
+            box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3)
+            box.moveTop(6)
+            box.moveLeft(round(divider) - box.width() - 8 if left else round(divider) + 8)
+            painter.fillRect(box, QColor(0, 0, 0, 150))
+            painter.setPen(QColor("white"))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
+    def wheelEvent(self, event) -> None:
+        self.group.zoom(_ZOOM_STEP if event.angleDelta().y() > 0 else 1 / _ZOOM_STEP)
+
+    def _near_divider(self, position: QPointF) -> bool:
+        x = abs(position.x() - self.divider_x())
+        if x <= _DIVIDER_GRAB:
+            return True
+        shown = self.image_rect().intersected(QRectF(self.rect()))
+        return x <= _HANDLE_RADIUS and abs(position.y() - shown.center().y()) <= _HANDLE_RADIUS  # sobre la manija
+
+    def mousePressEvent(self, event) -> None:
+        self._dragging = event.position()
+        self._moving_divider = self._near_divider(event.position()) or self.group.zoom_level <= 1  # sin zoom, cualquier sitio mueve la línea
+        if self._moving_divider:
+            self._move_divider(event.position())
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging is None:
+            self.setCursor(Qt.CursorShape.SizeHorCursor if self._near_divider(event.position()) else Qt.CursorShape.ArrowCursor)
+            return
+        if self._moving_divider:
+            self._move_divider(event.position())
+        elif self.group.zoom_level > 1:
+            self.group.pan(event.position() - self._dragging)
+        self._dragging = event.position()
+
+    def _move_divider(self, position: QPointF) -> None:
+        area = self.image_rect().intersected(QRectF(self.rect()))
+        if area.width() > 0:
+            self.ratio = max(0.0, min(1.0, (position.x() - area.left()) / area.width()))
+            self.update()
+
+    def mouseReleaseEvent(self, _event) -> None:
+        self._dragging = None
+        self._moving_divider = False
+
+    def mouseDoubleClickEvent(self, _event) -> None:
+        self.ratio = 0.5
+        self.group.reset_view()
+
+
 class ImageComparisonView(QWidget):
     """Las dos imágenes lado a lado, cada una con sus datos. La columna de las diferencias se muestra si se pide."""
 
@@ -233,8 +351,15 @@ class ImageComparisonView(QWidget):
         self.panes = [_ImagePane(name, image, self) for name, image, _details in columns]
         self.columns: list[QWidget] = []
         self.detail_labels: list[QLabel] = []
-        row = QHBoxLayout(self)
+        self.mode = "side_by_side"
+        # Las columnas (lado a lado o arriba y abajo) y la vista dividida, que se turnan.
+        self.columns_widget = QWidget()
+        row = self.row = QHBoxLayout(self.columns_widget)
         row.setContentsMargins(0, 0, 0, 0)
+        self.split = _SplitPane(comparison.first, comparison.second, (os.path.basename(first_path), os.path.basename(second_path)), self)
+        self.stack = QStackedLayout(self)
+        self.stack.addWidget(self.columns_widget)
+        self.stack.addWidget(self.split)
         for pane, (name, _image, details) in zip(self.panes, columns):
             holder = QWidget()
             column = QVBoxLayout(holder)
@@ -260,6 +385,18 @@ class ImageComparisonView(QWidget):
         if len(self.columns) > 2:
             self.columns[2].setVisible(shown)
 
+    def set_mode(self, mode: str) -> None:
+        """Dividida: una encima de otra con una línea que se arrastra. Lado a lado o arriba y abajo: en columnas o en filas."""
+        if mode not in VIEW_MODES:
+            return
+        self.mode = mode
+        if mode == "split":
+            self.stack.setCurrentWidget(self.split)
+        else:
+            self.row.setDirection(QBoxLayout.Direction.LeftToRight if mode == "side_by_side" else QBoxLayout.Direction.TopToBottom)
+            self.stack.setCurrentWidget(self.columns_widget)
+        self._repaint()
+
     def zoom(self, factor: float) -> None:
         level = max(1.0, min(_MAX_ZOOM, self.zoom_level * factor))
         if level == 1:
@@ -281,6 +418,7 @@ class ImageComparisonView(QWidget):
     def _repaint(self) -> None:
         for pane in self.panes:
             pane.update()
+        self.split.update()
 
 
 def _number(value: int) -> str:
@@ -360,9 +498,31 @@ class CompareWindow(QDialog):
         self.differences.setToolTip(tr("Añade una columna con los píxeles que cambian marcados en rojo"))
         self.differences.setEnabled(comparison.marked is not None and comparison.different > 0)
         self.differences.toggled.connect(self.view.show_differences)
-        self.layout_.addWidget(self.differences)
+        modes = QHBoxLayout()
+        self.mode_buttons: dict[str, QPushButton] = {}
+        group = QButtonGroup(self)
+        for key, label in (("split", tr("Dividida")), ("side_by_side", tr("Lado a lado")), ("top_bottom", tr("Arriba / abajo"))):
+            button = QPushButton(label, checkable=True)
+            # Que ninguno parezca el botón por defecto del diálogo: se vería marcado el primero aunque no sea el elegido.
+            button.setAutoDefault(False)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setStyleSheet(f"QPushButton:checked {{ background-color: {DIVIDER_HANDLE}; color: white; border: 1px solid {DIVIDER_COLOR}; padding: 4px 12px; }}")
+            button.clicked.connect(lambda _checked=False, k=key: self.set_view_mode(k))
+            group.addButton(button)
+            modes.addWidget(button)
+            self.mode_buttons[key] = button
+        modes.addStretch(1)
+        modes.addWidget(self.differences)
+        self.layout_.addLayout(modes)
         self.layout_.addWidget(self.view, 1)
+        self.set_view_mode("side_by_side")
         self.resize(1000, 640)
+
+    def set_view_mode(self, mode: str) -> None:
+        self.view.set_mode(mode)
+        self.mode_buttons[mode].setChecked(True)
+        # Las diferencias son una columna más: en la vista dividida no hay columnas.
+        self.differences.setVisible(mode != "split")
 
     def show_binary(self, position: int | None) -> None:
         sizes = tr("Tamaños: {first} y {second} bytes", first=_size_text(self.first), second=_size_text(self.second))

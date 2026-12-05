@@ -2083,3 +2083,43 @@ def test_video_comparison_without_ffmpeg_explains_where_to_set_it(window, tmp_pa
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
     window.open_video_compare(str(tmp_path / "a.mp4"), str(tmp_path / "b.mp4"))
     assert len(warnings) == 1 and "Preferencias › General › Programas" in warnings[0][2]
+
+
+# ------------------------------------------------------------------ vistas del comparador de imágenes
+def test_images_can_be_compared_split_side_by_side_or_top_and_bottom(qapp, tmp_path):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QBoxLayout
+    first, second = _image(tmp_path / "a.png", "#ff0000", (200, 100)), _image(tmp_path / "b.png", "#0000ff", (200, 100))
+    _kind, found = compare_files(first, second, [])
+    window = CompareWindow(first, second)
+    window.show_images(found)
+    window.resize(900, 600)
+    window.show()
+    QApplication.processEvents()
+    view = window.view
+    assert view.mode == "side_by_side" and window.mode_buttons["side_by_side"].isChecked()
+    assert [key for key, button in window.mode_buttons.items() if button.isChecked() or button.isDefault() or button.autoDefault()] == ["side_by_side"]
+    window.mode_buttons["top_bottom"].click()
+    assert view.row.direction() == QBoxLayout.Direction.TopToBottom and view.stack.currentWidget() is view.columns_widget
+    window.mode_buttons["split"].click()
+    QApplication.processEvents()
+    split = view.split
+    assert view.stack.currentWidget() is split and not window.differences.isVisible()  # las diferencias son una columna más
+    image = split.grab().toImage()
+    middle_y = split.height() // 2
+    rect = split.image_rect()
+    left_x, right_x = round(rect.left() + rect.width() * 0.25), round(rect.left() + rect.width() * 0.75)
+    assert image.pixelColor(left_x, middle_y).red() > 200 and image.pixelColor(right_x, middle_y).blue() > 200  # una a cada lado
+    divider, top = round(split.divider_x()), round(rect.top()) + 5
+    line, handle = image.pixelColor(divider, top), image.pixelColor(divider, middle_y + 13)
+    assert line.green() > 150 and line.blue() > 200  # la línea azul claro del comparador de vídeo
+    assert handle.red() < 60 and 100 < handle.green() < 170 and handle.blue() > 170  # y su manija redonda
+    QTest.mousePress(split, Qt.MouseButton.LeftButton, pos=QPoint(round(split.divider_x()), middle_y))
+    QTest.mouseMove(split, QPoint(right_x + 5, middle_y))
+    QTest.mouseRelease(split, Qt.MouseButton.LeftButton, pos=QPoint(right_x + 5, middle_y))
+    assert split.ratio > 0.7  # la línea se arrastra
+    assert split.grab().toImage().pixelColor(right_x - 10, middle_y - 30).red() > 200  # y deja ver más de la primera (lejos de la manija)
+    window.mode_buttons["side_by_side"].click()
+    assert view.row.direction() == QBoxLayout.Direction.LeftToRight and window.differences.isVisible()
+    window.close()

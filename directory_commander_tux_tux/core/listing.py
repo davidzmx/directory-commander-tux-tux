@@ -31,13 +31,25 @@ def has_computer_view() -> bool:
     return sys.platform == "win32"
 
 
+def path_present(path: str) -> bool:
+    """Si hay algo en esa ruta. Se pregunta con os.stat, que sigue las uniones (junctions) y los enlaces como el Explorador.
+    Si eso falla, un enlace que lleva a ningún sitio también cuenta: así se puede intentar abrir y ver por qué no se puede."""
+    if path == COMPUTER_PATH:
+        return True
+    try:
+        os.stat(path)
+        return True
+    except (OSError, ValueError):
+        return os.path.lexists(path)
+
+
 def path_states(paths: list[str], timeout: float = FOLDER_CHECK_SECONDS) -> dict[str, bool | None]:
     """Si existe cada ruta. None si no contesta a tiempo: una unidad de red caída tarda
     varios segundos, y por ella no debe quedarse parado un menú. Los hilos que tarden terminan solos."""
     states: dict[str, bool] = {}
 
     def check(path: str) -> None:
-        states[path] = path == COMPUTER_PATH or os.path.exists(path)
+        states[path] = path_present(path)
 
     unique = list(dict.fromkeys(paths))
     threads = [threading.Thread(target=check, args=(path,), daemon=True) for path in unique]
@@ -379,6 +391,24 @@ def format_size(size: int) -> str:
             return f"{int(value)} B" if unit == "B" else f"{value:.2f} {unit}"
         value /= 1024
     return f"{size} B"
+
+
+def format_percent(part: float, total: float) -> str:
+    """El porcentaje, sin decimales salvo cerca de los extremos: 4 GB libres de 931 no son el 0 %, ni lo ocupado el 100 %.
+    Solo es 0 o 100 si lo es de verdad."""
+    if not total:
+        return "0"
+    value = part * 100 / total
+    if value <= 0 or value >= 100:
+        return str(round(max(0.0, min(100.0, value))))
+    if value < 1 or value > 99:
+        shown = round(value, 1)
+        if shown <= 0:  # menos de una décima: se dice «menos de», no 0
+            return "< 0.1"
+        if shown >= 100:
+            return "> 99.9"
+        return f"{shown:.1f}"
+    return str(int(value + 0.5))  # la mitad, hacia arriba: round() de Python dejaría 2.5 en 2
 
 
 def format_time(timestamp: float, friendly: str = "off", today: date | None = None) -> str:

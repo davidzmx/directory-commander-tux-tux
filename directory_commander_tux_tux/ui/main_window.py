@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
-from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_settings, windows_shell
+from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_names, tab_settings, windows_shell
 from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
@@ -250,6 +250,21 @@ TAB_POSITIONS = {"top": QTabWidget.TabPosition.North, "bottom": QTabWidget.TabPo
                  "left": QTabWidget.TabPosition.West, "right": QTabWidget.TabPosition.East}
 
 
+def favorite_tooltip(path: str, exists: bool | None) -> str:
+    """Como en otros exploradores: la ruta y la fecha de creación. Si no está, que no se encuentra."""
+    label = listing.location_label(path)
+    if exists is False:
+        return tr("{path}\nNo se encuentra esta carpeta", path=label)
+    if exists is None or remote.is_remote(path) or path == COMPUTER_PATH:
+        return label
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return label
+    created = getattr(info, "st_birthtime", None) or (info.st_ctime if sys.platform == "win32" else None)
+    return label + ("\n" + tr("Fecha de creación: {date}", date=listing.format_time(created)) if created else "")
+
+
 def _location_exists(path: str) -> bool:
     return (path == COMPUTER_PATH and has_computer_view()) or results_exist(path) or os.path.isdir(path)
 
@@ -265,7 +280,8 @@ def _image_size(path: str) -> tuple[int, int]:
     return (size.width(), size.height()) if size.isValid() else (0, 0)
 
 
-def _tab_title(path: str, show_drive: bool = True) -> str:
+def _tab_title(path: str, show_drive: bool = True, prefix: str = "") -> str:
+    """`prefix`: la parte de la ruta que distingue esta pestaña de otra que se llama igual («David\\»)."""
     if path == COMPUTER_PATH:
         return COMPUTER_LABEL
     if is_results(path):
@@ -277,7 +293,7 @@ def _tab_title(path: str, show_drive: bool = True) -> str:
     if len(name) > MAX_TAB_NAME:  # la ruta completa queda en la descripción emergente
         name = f"{name[:MAX_TAB_NAME - 11]}…{name[-10:]}"
     drive = os.path.splitdrive(path)[0]
-    return f"({drive}) {name}" if show_drive and drive and name != path else name
+    return f"({drive}) {prefix}{name}" if show_drive and drive and name != path else prefix + name
 
 
 class _BarStyle(QProxyStyle):
@@ -478,9 +494,27 @@ class PaneGroup(QTabWidget):
             self.removeTab(index)
             view.deleteLater()
 
-    def _tab_text(self, index: int) -> str:
+    def _same_name_prefixes(self) -> dict[str, str]:
+        """Las pestañas de este panel que se llaman igual: lo que hay que añadir a cada una para distinguirlas.
+        No cuentan las que tienen un nombre puesto a mano, ni las de servidores, resultados o «Este equipo»."""
+        if not self.settings["distinguish_same_names"]:
+            return {}
+        show_drive = self.settings["show_drive"]
+        paths = [view.path for view in self.views() if view is not None and not view.tab_name and view.path
+                 and view.path != COMPUTER_PATH and not is_results(view.path) and not remote.is_remote(view.path)]
+
+        def same_name(path: str) -> str:  # con la letra de unidad a la vista, en unidades distintas ya no se confunden
+            drive = os.path.splitdrive(path)[0].casefold() if show_drive else ""
+            name = os.path.basename(path.rstrip("/\\")).casefold()
+            return f"{drive}|{name}"
+
+        return tab_names.distinguishing_prefixes(paths, same_name)
+
+    def _tab_text(self, index: int, prefixes: dict[str, str] | None = None) -> str:
         view = self.widget(index)
-        name = view.tab_name or _tab_title(view.path, self.settings["show_drive"])
+        if prefixes is None:
+            prefixes = self._same_name_prefixes()
+        name = view.tab_name or _tab_title(view.path, self.settings["show_drive"], prefixes.get(view.path, ""))
         if view.tab_name and remote.is_remote(view.path):
             name = f"{name} ({remote_host(view.path)})"
         return f"{index + 1} {name}" if self.settings["show_index"] else name
@@ -522,19 +556,26 @@ class PaneGroup(QTabWidget):
                 bar.setTabButton(index, side, None)
                 led.deleteLater()
 
+    def refresh_titles(self) -> None:
+        """Todas las etiquetas: cambiar de carpeta en una pestaña puede hacer que otra se llame igual, o que deje de llamarse."""
+        prefixes = self._same_name_prefixes()
+        for index in range(self.count()):
+            text = self._tab_text(index, prefixes)
+            if self.tabText(index) != text:
+                self.setTabText(index, text)
+
     def retitle(self, view: FileView) -> None:
         index = self.indexOf(view)
         if index >= 0:
-            self.setTabText(index, self._tab_text(index))
+            self.refresh_titles()
             self.setTabToolTip(index, tr("En el servidor: {place}", place=location_label(view.path)) if remote.is_remote(view.path) else location_label(view.path))
             self.setTabIcon(index, self._tab_icon(view))
             QTimer.singleShot(0, self._place_add_button)
 
     def _after_tabs_changed(self) -> None:
         self._update_close_buttons()
-        if self.settings["show_index"]:  # abrir, cerrar o mover una pestaña cambia los números
-            for index in range(self.count()):
-                self.setTabText(index, self._tab_text(index))
+        # Abrir, cerrar o mover una pestaña cambia los números, y puede hacer que dos se llamen igual o dejen de llamarse.
+        self.refresh_titles()
         self.window_.update_tab_bars()
         QTimer.singleShot(0, self._place_add_button)
 
@@ -995,7 +1036,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.general_flags.setVisible(bool(flags))
         free, total = view.model.free_space, view.model.total_space
         if free is not None and total:
-            self.general_free.setText(tr("{free} libres ({percent} %) de {total}", free=format_size(free), percent=round(free * 100 / total), total=format_size(total)))
+            self.general_free.setText(tr("{free} libres ({percent} %) de {total}", free=format_size(free), percent=listing.format_percent(free, total), total=format_size(total)))
         else:
             self.general_free.setText(tr("{value} libres", value=format_size(free)) if free is not None else "")
         self.general_meter.set_usage(free, view.model.total_space)
@@ -5042,15 +5083,21 @@ class MainWindow(ExtraCommands, QMainWindow):
                 add_section(menu, node["header"])
 
     def _add_folder_action(self, menu: QMenu, node: dict, exists: bool | None, view: FileView | None) -> None:
+        """Un favorito. Los del equipo se pueden pulsar siempre: si su carpeta no está, al abrirlo se dice por qué.
+        Al pasar el ratón, su ruta y la fecha en que se creó, o que no se encuentra."""
         path = node["path"]
         action = menu.addAction(folder_icon(path) if exists else themed("file-kind" if node.get("file") else "folder"), menu_text(node["label"]))
-        action.setToolTip(listing.location_label(path))
-        action.setEnabled(exists is not False)
+        menu.setToolTipsVisible(True)
+        action.setToolTip(favorite_tooltip(path, exists))
+        action.setEnabled(exists is not False or not remote.is_remote(path))
         action.triggered.connect(lambda _=False: self._open_favorite(node, view or self.source))
 
     def _open_favorite(self, node: dict, view: FileView) -> None:
         self._view_activated(view)
         path = node["path"]
+        if not remote.is_remote(path) and path != COMPUTER_PATH and not listing.path_present(path):
+            QMessageBox.warning(self, APP_NAME, tr("No se encuentra {path}.\n\nPuede estar en una unidad desconectada, o haberse movido o borrado.", path=path))
+            return
         if node.get("file") or os.path.isfile(path):
             self._open_file(view, entry_from_path(path))
         else:

@@ -19,6 +19,7 @@ from .animation import AnimationBar, AnimationPlayer, is_animated, read_frames
 from .open_external import open_externally
 from .background import run_bg
 from .crop_overlay import CropOverlay
+from .window_state import enter_fullscreen, leave_fullscreen
 from .icons import app_icon, themed
 from .shell_menu import tidy_separators
 from ..core.i18n import tr
@@ -654,12 +655,9 @@ class ImageViewer(QMainWindow):
         for bar in (self.menuBar(), self.toolbar, self.statusBar()):
             bar.setVisible(not entering)
         if entering:
-            self._was_maximized = self.isMaximized()
-            self.showFullScreen()
-        elif self._was_maximized:
-            self.showMaximized()
+            self._was_maximized = enter_fullscreen(self)
         else:
-            self.showNormal()
+            leave_fullscreen(self, self._was_maximized)  # maximizada, vuelve maximizada sin pasar por su tamaño normal
         self.actions_by_key["fullscreen"].setChecked(entering)
         self._update_animation_controls()
 
