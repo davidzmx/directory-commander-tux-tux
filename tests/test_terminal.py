@@ -1521,7 +1521,10 @@ def test_automatic_terminal_follows_the_one_chosen_with_update_alternatives(tmp_
     link = tmp_path / "enlace"
     monkeypatch.setattr(platform_utils, "_DEBIAN_ALTERNATIVE", str(alternative))
     monkeypatch.setattr(platform_utils, "_DEBIAN_LINK", str(link))
-    os.symlink(tmp_path / "gnome-terminal.wrapper", link)
+    try:
+        os.symlink(tmp_path / "gnome-terminal.wrapper", link)
+    except OSError:  # en Windows, crear un enlace pide ser administrador o el modo de desarrollador
+        pytest.skip("este sistema no permite crear enlaces simbólicos")
     which = _installed("konsole", "gnome-terminal")
     alternative.write_text("auto\n/usr/bin/x-terminal-emulator\n")
     assert platform_utils.automatic_terminal(which, "kde") == "konsole"  # nadie la eligió: manda el escritorio

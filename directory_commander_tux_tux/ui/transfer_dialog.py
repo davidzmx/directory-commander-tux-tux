@@ -119,6 +119,7 @@ class TransferDialog(QDialog):
         self.elapsed_label = QLabel()
         self.remaining_label = QLabel(alignment=Qt.AlignmentFlag.AlignRight)
         self.total_bar = self._bar()
+        self.total_size = QLabel(alignment=Qt.AlignmentFlag.AlignRight)  # con varios elementos, lo copiado de todos
         self.graph = SpeedGraph()
         self.skip_button = QPushButton(tr("Omitir"))
         self.skip_button.setToolTip(tr("Deja este archivo sin copiar y sigue con el siguiente"))
@@ -163,6 +164,10 @@ class TransferDialog(QDialog):
         layout.addSpacing(4)
         layout.addLayout(times)
         layout.addWidget(self.total_bar)
+        total_row = QHBoxLayout()
+        total_row.addStretch(1)
+        total_row.addWidget(self.total_size)
+        layout.addLayout(total_row)
         layout.addSpacing(6)
         layout.addWidget(self.graph, 1)
         layout.addSpacing(6)
@@ -234,6 +239,9 @@ class TransferDialog(QDialog):
         self.current_bar.setValue(int(min(1.0, current / size) * 1000) if size > 0 else 0)
         self._set_elided(self.current_label, tr("Elemento actual:  {current_name}", current_name=state.current_name), Qt.TextElideMode.ElideRight)
         self.current_size.setText(f"{format_size(current)} / {format_size(size)}")
+        # Con uno solo sería lo mismo que la línea de arriba.
+        self.total_size.setVisible(state.total_items > 1)
+        self.total_size.setText(tr("Total: {done} / {total}", done=format_size(done), total=format_size(total)))
         self.items_label.setText(tr("{items_done} / {total_items} elementos:", items_done=state.items_done, total_items=state.total_items))
         self.elapsed_label.setText(tr("{value} transcurrido", value=format_clock(self._elapsed)))
         title = tr("En pausa") if paused else self.verb

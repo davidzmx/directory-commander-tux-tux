@@ -2277,6 +2277,7 @@
     "Abrir terminal aquí:": "Open terminal here:",
     "El programa de terminal que se abre en una ventana aparte, en la carpeta del panel.": "The terminal program that opens in its own window, in the pane's folder.",
     "Falta la orden de la terminal": "The terminal command is missing",
-    "La orden de la terminal no es válida: {exc}": "The terminal command is not valid: {exc}"
+    "La orden de la terminal no es válida: {exc}": "The terminal command is not valid: {exc}",
+    "Total: {done} / {total}": "Total: {done} / {total}"
   }
 }

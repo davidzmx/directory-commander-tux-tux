@@ -7074,8 +7074,19 @@ def test_progress_window_shows_everything(app):
     assert "video.mp4" in dialog.current_label.toolTip()
     assert dialog.current_size.text() == f"{format_size(250 * 1024 * 1024)} / {format_size(500 * 1024 * 1024)}"
     assert dialog.items_label.text() == "2 / 4 elementos:"
+    # Con varios, también lo copiado de todos, no solo del actual.
+    assert not dialog.total_size.isHidden()
+    assert dialog.total_size.text() == f"Total: {format_size(750 * 1024 * 1024)} / {format_size(1000 * 1024 * 1024)}"
     assert dialog.elapsed_label.text() == "00:01 transcurrido"
     assert "origen" in dialog.from_label.toolTip() and dialog.to_label.toolTip() == "H:/"
+    dialog.job_finished()
+
+
+def test_progress_window_with_one_item_does_not_repeat_its_size(app):
+    sink = fake_sink(total_bytes=1000, total_items=1, bytes_done=400, current_name="a", current_size=1000, current_done=400)
+    dialog = stopped_dialog(sink, "Copiando", "a", "b")
+    dialog.tick(100.0)
+    assert dialog.total_size.isHidden()  # sería lo mismo que la línea del archivo actual
     dialog.job_finished()
 
 
