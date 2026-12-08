@@ -3,9 +3,10 @@
 Los efectos no cambian el archivo: se aplican al exportar o al convertir, siempre en el mismo orden (ver `core.audio_effects`)."""
 from __future__ import annotations
 
+import atexit
 import os
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDockWidget, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
                                QVBoxLayout, QWidget)
@@ -17,6 +18,8 @@ from .media_player import ClickSlider, format_position
 
 MAX_FADE_S = 60.0
 MAX_PAD_S = 60.0
+REMOVE_RETRY_MS = 200
+REMOVE_TRIES = 50  # diez segundos
 
 
 def _spin(minimum: float, maximum: float, step: float, suffix: str, decimals: int = 1) -> QDoubleSpinBox:
@@ -185,23 +188,50 @@ class PreviewPlayer(QDialog):
     def _position(self, position: int) -> None:
         if not self.seek.isSliderDown():
             self.seek.setValue(position)
-        self.time.setText(f"{format_position(position)} / {format_position(self.player.duration())}")
+        if self.player is not None:
+            self.time.setText(f"{format_position(position)} / {format_position(self.player.duration())}")
 
     def toggle(self) -> None:
+        if self.player is None:
+            return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
         else:
             self.player.play()
 
     def _icons(self) -> None:
-        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        playing = self.player is not None and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         self.play_button.setIcon(themed("mediapause" if playing else "mediaplay"))
 
     def closeEvent(self, event) -> None:
-        self.player.stop()
-        self.player.setSource(QUrl())  # suelta el archivo: en Windows, si no, no se podría borrar
-        try:
-            os.remove(self.path)
-        except OSError:
-            pass
+        # En Windows el reproductor tiene el archivo abierto, y lo suelta un poco después de pedírselo. Se destruye ya, sin esperar a la
+        # ventana, y el archivo se borra en cuanto se pueda.
+        player, self.player = self.player, None
+        if player is not None:
+            player.stop()
+            player.setSource(QUrl())
+            player.setParent(None)
+            del player  # sin padre, Python es su dueño: se destruye aquí mismo
+        remove_when_free(self.path)
         super().closeEvent(event)
+
+
+def remove_when_free(path: str, tries: int = REMOVE_TRIES) -> None:
+    """Borra un archivo que puede seguir abierto un momento. Lo reintenta y, si no lo logra, lo borra al salir del programa."""
+    try:
+        os.remove(path)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        if tries <= 0:
+            atexit.register(_remove_quietly, path)
+            return
+    QTimer.singleShot(REMOVE_RETRY_MS, lambda: remove_when_free(path, tries - 1))
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass

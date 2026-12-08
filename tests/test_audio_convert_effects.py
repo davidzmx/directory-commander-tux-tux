@@ -289,6 +289,33 @@ def test_listening_prepares_a_temporary_file_and_removes_it(window, audio_folder
     viewer.close()
 
 
+def test_a_file_still_in_use_is_removed_as_soon_as_it_is_free(app, tmp_path, monkeypatch):
+    """En Windows el reproductor suelta el archivo un poco después de cerrarlo: se reintenta hasta poder borrarlo."""
+    from directory_commander_tux_tux.ui import audio_effects_dock
+
+    target = tmp_path / "resultado.flac"
+    target.write_bytes(b"x")
+    real_remove, refusals = os.remove, []
+
+    def busy_twice(path):
+        if len(refusals) < 2:
+            refusals.append(path)
+            raise PermissionError("en uso")
+        real_remove(path)
+
+    monkeypatch.setattr(audio_effects_dock.os, "remove", busy_twice)
+    monkeypatch.setattr(audio_effects_dock, "REMOVE_RETRY_MS", 10)
+    audio_effects_dock.remove_when_free(str(target))
+    assert target.exists() and wait_until(lambda: not target.exists(), 3) and len(refusals) == 2
+    leftover = tmp_path / "sigue.flac"
+    leftover.write_bytes(b"x")
+    registered = []
+    monkeypatch.setattr(audio_effects_dock.os, "remove", lambda path: (_ for _ in ()).throw(PermissionError("en uso")))
+    monkeypatch.setattr(audio_effects_dock.atexit, "register", lambda fn, path: registered.append(path))
+    audio_effects_dock.remove_when_free(str(leftover), tries=0)
+    assert registered == [str(leftover)]  # si no se puede, al salir del programa
+
+
 def test_the_panel_converts_selected_audio_as_a_job(window, audio_folder, monkeypatch):
     from directory_commander_tux_tux.ui import audio_export, extra_commands
     from tests.test_ui import entry_from_path
