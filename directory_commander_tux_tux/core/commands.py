@@ -41,6 +41,7 @@ KNOWN_ARGS: dict[str, set[str]] = {
     "extract": {"HERE", "TO", "SUBFOLDER"},
     "close": {"PROGRAM"},
     "filetype": {"NEW", "NEWMENU", "CONTEXTMENU"},
+    "audio": {"CONVERT", "EDIT"},
     "image": {"CONVERT", "HERE", "ROTATE", "REPLACE", "PRESERVEDATE", "ADDSUFFIX", "HEIGHT", "WIDTH",
               "PRESERVEASPECTRATIO"},
     "toolbar": {"NAME", "STATE", "LOCAL", "TOGGLE", "LIST", "RESETDEFAULTS"},

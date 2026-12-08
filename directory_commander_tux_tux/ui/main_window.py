@@ -23,7 +23,7 @@ from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS
                            VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
 from ..core import media_info
-from ..core.media_info import VIDEO_EXTENSIONS
+from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, entry_from_path, format_size, format_time, has_computer_view, is_results, results_exist, results_name, results_path,
                             location_label)
 from . import clipboard, theme
@@ -130,6 +130,7 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Marcas de IA"), "aimarks", None, "Set GENERATIONMARKS=Toggle", False),
     (N_("&Ver"), N_("Abrir vídeos con el visor interno"), "openvideos", None, "Set OPENVIDEOS=Toggle", False),
     (N_("&Ver"), N_("Abrir imágenes con el visor interno"), "openimages", None, "Set OPENIMAGES=Toggle", False),
+    (N_("&Ver"), N_("Abrir el audio con el editor interno"), "openaudio", None, "Set OPENAUDIO=Toggle", False),
     (N_("&Ver"), N_("Líneas entre filas"), None, None, "Set GRIDLINESH=Toggle", False),
     (N_("&Ver"), N_("Seleccionar la fila completa"), None, None, "Set FULLROWSELECT=Toggle", False),
     (N_("&Ver"), N_("Fechas relativas"), None, None, "Set FRIENDLYDATES=normal", False),
@@ -1859,6 +1860,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set OPENVIDEOS=viewer": lambda: self.config.get("open_videos", "viewer") == "viewer",
             "Set OPENVIDEOS=system": lambda: self.config.get("open_videos", "viewer") == "system",
             "Set OPENIMAGES=Toggle": lambda: self.config.get("open_images", "viewer") == "viewer",
+            "Set OPENAUDIO=Toggle": lambda: self.config.get("open_audio", "viewer") == "viewer",
             "Set OPENIMAGES=viewer": lambda: self.config.get("open_images", "viewer") == "viewer",
             "Set OPENIMAGES=system": lambda: self.config.get("open_images", "viewer") == "system",
             "Set GRIDLINESH=Toggle": lambda: self.source.grid_lines,
@@ -4720,18 +4722,22 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._viewers = [v for v in self._viewers if _alive(v)] + [viewer]
         return viewer
 
-    def _new_video_viewer(self, paths: list[str], start: int, view: FileView | None = None):
-        """Ventana de vídeo, o None si Qt Multimedia no está disponible: entonces se abre con la aplicación del sistema, diciendo por qué.
-        Se importa aquí porque iniciarlo lleva tiempo."""
+    def _new_video_viewer(self, paths: list[str], start: int, view: FileView | None = None, audio: bool = False):
+        """Ventana de vídeo o, con `audio`, el editor de audio. None si Qt Multimedia no está disponible: entonces se abre con la
+        aplicación del sistema, diciendo por qué. Se importa aquí porque iniciarlo lleva tiempo."""
         reason = unavailable_reason()  # en Linux puede faltar una biblioteca del sistema
         if reason:
             message = tr("Se abre con la aplicación del sistema porque no se puede reproducir aquí. {reason}", reason=reason)
             self.log.log(message)
             self.statusBar().showMessage(message, 20000)
             return None
-        from .video_viewer import VideoViewer
         self.preview.pause_media()
-        viewer = VideoViewer(self.config, paths, start, host=self, origin=view)
+        if audio:
+            from .audio_viewer import AudioViewer
+            viewer = AudioViewer(self.config, paths, start, host=self, origin=view)
+        else:
+            from .video_viewer import VideoViewer
+            viewer = VideoViewer(self.config, paths, start, host=self, origin=view)
         self._viewers = [v for v in self._viewers if _alive(v)] + [viewer]
         return viewer
 
@@ -5208,15 +5214,17 @@ class MainWindow(ExtraCommands, QMainWindow):
                 return
         image = entry.extension in IMAGE_EXTENSIONS and (internal or self.config.get("open_images", "viewer") == "viewer")
         video = entry.extension in VIDEO_EXTENSIONS and (internal or self.config.get("open_videos", "viewer") == "viewer")
+        audio = entry.extension in AUDIO_EXTENSIONS and (internal or self.config.get("open_audio", "viewer") == "viewer")
+        kind = "image" if image else "video" if video else "audio" if audio else ""
         location = archive.split_archive_path(entry.path)
         if location is None:
-            if image or video:
+            if kind:
                 # Con los demás archivos de ese tipo de la carpeta, para poder pasar de uno a otro.
-                kinds = IMAGE_EXTENSIONS if image else VIDEO_EXTENSIONS
+                kinds = {"image": IMAGE_EXTENSIONS, "video": VIDEO_EXTENSIONS, "audio": AUDIO_EXTENSIONS}[kind]
                 paths = [e.path for e in view.model.entries if e.extension in kinds and os.path.isfile(e.path)]
                 if entry.path not in paths:  # de otra carpeta (desde el mapa de uso del disco, por ejemplo): solo ese
                     paths = [entry.path]
-                self._show_in_viewer(paths, paths.index(entry.path), image, view)
+                self._show_in_viewer(paths, paths.index(entry.path), kind, view)
             else:
                 open_externally(entry.path)
             return
@@ -5224,8 +5232,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._temp_dirs.append(temp)
 
         def opened(created: list[str]) -> None:
-            if created and (image or video):
-                self._show_in_viewer(created[:1], 0, image, None)
+            if created and kind:
+                self._show_in_viewer(created[:1], 0, kind, None)
             elif created:
                 open_externally(created[0])
 
@@ -5276,8 +5284,12 @@ class MainWindow(ExtraCommands, QMainWindow):
         viewer.show()
         return True
 
-    def _show_in_viewer(self, paths: list[str], start: int, image: bool, view: FileView | None) -> None:
-        viewer = self._new_image_viewer(paths, start, view) if image else self._new_video_viewer(paths, start, view)
+    def _show_in_viewer(self, paths: list[str], start: int, kind: str, view: FileView | None) -> None:
+        """`kind`: "image", "video" o "audio"."""
+        if kind == "image":
+            viewer = self._new_image_viewer(paths, start, view)
+        else:
+            viewer = self._new_video_viewer(paths, start, view, audio=kind == "audio")
         if viewer is not None:
             viewer.show()
         else:
@@ -5291,7 +5303,8 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _internal_viewer_choice(self, view: FileView, entry):
         """Añade a un submenú el visor interno, si es imagen o vídeo y lo configurado es la aplicación del sistema.
         None si no aplica: con el visor interno configurado, ya es lo que hace «Abrir»."""
-        setting = "open_images" if entry.extension in IMAGE_EXTENSIONS else "open_videos" if entry.extension in VIDEO_EXTENSIONS else ""
+        setting = ("open_images" if entry.extension in IMAGE_EXTENSIONS else "open_videos" if entry.extension in VIDEO_EXTENSIONS
+                   else "open_audio" if entry.extension in AUDIO_EXTENSIONS else "")
         if not setting or self.config.get(setting, "viewer") != "system":
             return None
 
@@ -5406,6 +5419,13 @@ class MainWindow(ExtraCommands, QMainWindow):
             self._add_command(tools, tr("Convertir…"), "Image CONVERT")
             self._add_command(tools, tr("Girar 90° a la derecha"), "Image ROTATE=90 HERE REPLACE PRESERVEDATE")
             self._add_command(tools, tr("Girar 90° a la izquierda"), "Image ROTATE=270 HERE REPLACE PRESERVEDATE")
+        sounds = [e for e in entries if not e.is_dir and e.extension in AUDIO_EXTENSIONS]
+        videos = [e for e in entries if not e.is_dir and e.extension in VIDEO_EXTENSIONS]
+        if (sounds or videos) and local:
+            tools = menu.addMenu(themed("openaudio"), tr("Audio"))
+            if len(sounds) == 1 and not videos:
+                self._add_command(tools, tr("Abrir en el editor de audio"), "Audio EDIT")
+            self._add_command(tools, tr("Convertir…") if sounds else tr("Guardar el audio…"), "Audio CONVERT")
         if files and local:
             hashes = menu.addMenu(tr("Calcular hash"))
             for algorithm in fsops.HASH_ALGORITHMS:

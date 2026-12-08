@@ -82,6 +82,6 @@ def test_the_video_window_falls_back_to_the_system_app_and_says_why(window, tree
     video = os.path.join(str(left), "clip.mp4")
     with open(video, "wb") as handle:
         handle.write(b"\0" * 100)
-    window._show_in_viewer([video], 0, False, window.source)
+    window._show_in_viewer([video], 0, "video", window.source)
     assert opened == [video]
     assert "libva2" in window.statusBar().currentMessage()

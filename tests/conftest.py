@@ -27,6 +27,14 @@ def no_real_devices(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_waveform_cache(monkeypatch, tmp_path_factory):
+    """Las formas de onda que calcula el editor de audio van a una carpeta de la prueba, no a la caché de este equipo."""
+    from directory_commander_tux_tux.core import waveform
+
+    monkeypatch.setattr(waveform, "CACHE_FOLDER", str(tmp_path_factory.mktemp("formas-de-onda")))
+
+
+@pytest.fixture(autouse=True)
 def no_real_programs(monkeypatch):
     """Abrir un archivo pasa por QDesktopServices, que cada prueba sustituye por lo que necesita: nunca por xdg-open, que abriría el programa de verdad."""
     from directory_commander_tux_tux.ui import open_external

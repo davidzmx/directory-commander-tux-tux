@@ -24,7 +24,7 @@ DEFAULT_LAYOUTS: dict[str, list[str]] = {
            N_("Copiar"), N_("Copiar rutas como texto"), N_("Cortar"), SEPARATOR,
            N_("Copiar a destino"), N_("Mover a destino"), N_("Duplicar aquí"), SEPARATOR,
            N_("Renombrar"), N_("Enviar a la papelera"), N_("Eliminar definitivamente"), SEPARATOR,
-           N_("Extraer"), N_("Comprimir en ZIP…"), N_("Comprimir en TAR.GZ…"), N_("Imagen"), N_("Calcular hash"), N_("Calcular tamaño"), SEPARATOR,
+           N_("Extraer"), N_("Comprimir en ZIP…"), N_("Comprimir en TAR.GZ…"), N_("Imagen"), N_("Audio"), N_("Calcular hash"), N_("Calcular tamaño"), SEPARATOR,
            SHELL_ITEMS, SEPARATOR,
            N_("Atributos…"), N_("Propiedades")],
 }

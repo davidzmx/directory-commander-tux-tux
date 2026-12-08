@@ -370,12 +370,14 @@ class MediaPlayer(QWidget):
     finished = Signal()  # llegó al final sin repetir: la lista de reproducción decide qué viene después
     pinToggled = Signal(bool)  # fijar los controles en pantalla completa
 
-    def __init__(self, config, parent=None, windowed: bool = False) -> None:
+    def __init__(self, config, parent=None, windowed: bool = False, audio: bool = False) -> None:
         """`windowed` es el reproductor de la ventana de vídeo: con fotograma a fotograma y siempre reproduciendo
-        al abrir, así que sin Auto; el ajuste de repetir es aparte y empieza activado."""
+        al abrir, así que sin Auto; el ajuste de repetir es aparte y empieza activado. Con `audio`, el del editor de audio:
+        sin fotogramas ni pantalla completa, y su propio ajuste de repetir, que empieza desactivado."""
         super().__init__(parent)
         self.config = config
         self.windowed = windowed
+        self.audio_only = audio
         self.path: str | None = None
         self._resume_at = 0
         self._cover: QPixmap | None = None
@@ -458,7 +460,7 @@ class MediaPlayer(QWidget):
         self.speed_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.speed_button.setMenu(self.create_speed_menu(self.speed_button))
         self.back_button = self.forward_button = None
-        if windowed:
+        if windowed and not audio:
             self.back_button = self._button(tr("Fotograma anterior (←)"), lambda: self.step_frame(-1))
             self.forward_button = self._button(tr("Fotograma siguiente (→)"), lambda: self.step_frame(1))
             self.back_button.setAutoRepeat(True)
@@ -466,7 +468,7 @@ class MediaPlayer(QWidget):
         self.pin_button = None
         self.pin_allowed = False  # la chincheta solo tiene sentido en pantalla completa
         self._floating = False  # en pantalla completa, los controles van encima del vídeo y no le quitan sitio
-        if windowed:
+        if windowed and not audio:
             self.pin_button = self._button(tr("Fijar los controles en pantalla completa: no se ocultan"), lambda checked: self.pinToggled.emit(checked))
             self.pin_button.setCheckable(True)
         self.auto_button = None
@@ -706,7 +708,7 @@ class MediaPlayer(QWidget):
     def _load_settings(self) -> None:
         if self.auto_button is not None:
             self.auto_button.setChecked(bool(self.config.get("viewer_autoplay", True)))
-        self.repeat_button.setChecked(bool(self.config.get(self._repeat_setting, self.windowed)))
+        self.repeat_button.setChecked(bool(self.config.get(self._repeat_setting, self.windowed and not self.audio_only)))
         self._apply_repeat()
         self.mute_button.setChecked(bool(self.config.get("viewer_muted", False)))
         self.audio.setMuted(self.mute_button.isChecked())
@@ -719,6 +721,8 @@ class MediaPlayer(QWidget):
 
     @property
     def _repeat_setting(self) -> str:
+        if self.audio_only:
+            return "audio_window_repeat"
         return "video_window_repeat" if self.windowed else "viewer_repeat"
 
     def _set_repeat(self, checked: bool) -> None:
@@ -925,6 +929,24 @@ class MediaPlayer(QWidget):
     def clear_segments(self) -> None:
         self.set_segments([])
 
+    def replace_segments(self, segments: list[Segment]) -> None:
+        """Los segmentos tal cual, sin unir los que se tocan: las pistas que se dividen o se detectan por los silencios."""
+        self.segments, self.pending_start = [Segment(s.start, s.end, s.chosen) for s in segments], None
+        self._segments_changed()
+
+    def split_segment_here(self) -> bool:
+        """Divide en dos el segmento en que se está; sin segmentos, el audio entero. Dice si se pudo."""
+        split = marks.split(self.segments, self.player.position(), self.player.duration())
+        if len(split) == len(self.segments):
+            return False
+        self.replace_segments(split)
+        return True
+
+    def add_segment(self, start: int, end: int) -> None:
+        """Un segmento de una vez, como al arrastrar sobre la forma de onda. Si pisa a otro, se unen."""
+        self.segments, self.pending_start = marks.add(self.segments, start, end), None
+        self._segments_changed()
+
     def mark_segment_start(self) -> None:
         """Empieza un segmento donde se está. Se cierra con el fin; mientras, se ve su inicio en la barra."""
         self.pending_start = self.player.position()
@@ -946,7 +968,7 @@ class MediaPlayer(QWidget):
 
     def move_segment_edge(self, index: int, edge: str, position: int) -> None:
         """Corrige el inicio o el fin de un segmento. No pisa a sus vecinos ni lo deja más corto que un fotograma."""
-        moved = marks.move_edge(self.segments, index, edge, position, self.player.duration() or None)
+        moved = marks.move_edge(self.segments, index, edge, position, self.player.duration() or None, together=self.audio_only)
         if [(s.start, s.end) for s in moved] != [(s.start, s.end) for s in self.segments]:
             self.segments = moved
             self._segments_changed()

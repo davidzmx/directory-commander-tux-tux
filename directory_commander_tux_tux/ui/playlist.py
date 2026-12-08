@@ -133,6 +133,7 @@ class PlaylistDock(QDockWidget):
         for button in (self.add_button, self.remove_button, self.clear_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
+        self.button_row = buttons  # quien usa la lista puede añadir los suyos, como «Unir…» en el editor de audio
         content = QWidget()
         column = QVBoxLayout(content)
         column.setContentsMargins(6, 4, 6, 6)
@@ -215,3 +216,102 @@ class PlaylistDock(QDockWidget):
             self.remove_selected()
             return True
         return super().eventFilter(watched, event)
+
+
+class PlaylistWindow:
+    """Lo que comparten las ventanas de vídeo y de audio: la lista de la carpeta, que Re Pág y Av Pág recorren, y la de reproducción,
+    que la sustituye mientras está activa. Quien la usa tiene `paths`, `index`, `media`, `load_current`, la acción «playlist»
+    y la etiqueta «position» de la barra de estado."""
+
+    def _setup_playlist(self, config) -> None:
+        # La lista de reproducción: mientras está activa, es la lista del visor (Re Pág y Av Pág la recorren).
+        self.playlist_dock = PlaylistDock(config, self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.playlist_dock)
+        self.playlist_dock.hide()
+        self.playlist_dock.playRequested.connect(self.go_to_index)
+        self.playlist_dock.changed.connect(self._playlist_changed)
+        self.playlist_dock.mode.currentIndexChanged.connect(lambda _index: self._apply_playlist_mode())
+        self.playlist_dock.visibilityChanged.connect(self._playlist_dock_visibility)
+        self._folder_paths: list[str] | None = None  # la lista de la carpeta, guardada mientras se usa la de reproducción
+        self.media.finished.connect(self._media_finished)
+
+    @property
+    def current_path(self) -> str:
+        """Lo que se está viendo. Puede no estar en la lista de reproducción: si se quitó de ella o se vació, sigue sonando."""
+        return self.paths[self.index] if 0 <= self.index < len(self.paths) else getattr(self, "_now_playing", "")
+
+    def step(self, delta: int) -> None:
+        if len(self.paths) > 1:
+            self.index = (self.index + delta) % len(self.paths)
+            self.load_current()
+
+    def go_to_index(self, index: int) -> None:
+        if 0 <= index < len(self.paths):
+            self.index = index
+            self.load_current()
+
+    def playlist_active(self) -> bool:
+        return self._folder_paths is not None
+
+    def toggle_playlist(self) -> None:
+        if self.playlist_active():
+            self.playlist_dock.hide()  # al ocultarse se desactiva
+        else:
+            self._start_playlist()
+        self.actions_by_key["playlist"].setChecked(self.playlist_active())
+
+    def _start_playlist(self) -> None:
+        """Empieza con lo que se está viendo; lo demás se suelta en ella."""
+        current = self.current_path
+        self._folder_paths = list(self.paths)
+        self._shuffle_played: set[str] = set()
+        self.paths, self.index = ([current] if current else []), 0
+        self.playlist_dock.show_list(self.paths, self.index)
+        self.playlist_dock.show()
+        self._apply_playlist_mode()
+        self._show_position()
+
+    def _stop_playlist(self) -> None:
+        """Vuelve a la lista de la carpeta, sin cortar lo que se está viendo."""
+        current, folder = self.current_path, self._folder_paths or []
+        self._folder_paths = None
+        self.paths = folder if current in folder or not current else [current] + folder
+        self.index = self.paths.index(current) if current in self.paths else 0
+        self._apply_playlist_mode()
+        self.actions_by_key["playlist"].setChecked(False)
+        self._show_position()
+
+    def _playlist_dock_visibility(self, visible: bool) -> None:
+        if not visible and self.playlist_active() and not self.isMinimized() and not getattr(self, "_closing", False):
+            self._stop_playlist()
+
+    def _playlist_changed(self, paths: list[str]) -> None:
+        """Lo que suena sigue sonando, también si se quita de la lista o se vacía: al terminar, sigue la lista."""
+        if not self.playlist_active():
+            return
+        current = self.current_path
+        self.paths = paths
+        self.index = paths.index(current) if current in paths else -1
+        self.playlist_dock.show_list(self.paths, self.index)
+        self._show_position()
+
+    def _show_position(self) -> None:
+        self.status_labels["position"].setText(f"{self.index + 1 if self.index >= 0 else '–'}/{len(self.paths)}")
+
+    def _apply_playlist_mode(self) -> None:
+        self.media.loops_override = (self.playlist_dock.current_mode == "repeat_one") if self.playlist_active() else None
+        self.media._apply_repeat()
+
+    def _media_finished(self) -> None:
+        if not self.playlist_active():
+            return
+        dock = self.playlist_dock
+        if self.current_path:
+            self._shuffle_played.add(self.current_path)
+        played = {index for index, path in enumerate(self.paths) if path in self._shuffle_played}
+        following = next_index(dock.current_mode, self.index, len(self.paths), dock.shuffled, played)
+        if following is None or following == self.index:
+            return
+        if self.paths[following] in self._shuffle_played:  # en aleatorio ya sonaron todos: vuelta a empezar
+            self._shuffle_played.clear()
+        self.go_to_index(following)

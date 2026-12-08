@@ -241,6 +241,7 @@ DEFAULTS: dict = {
     "open_images": "viewer",
     "open_archives": "system",
     "open_videos": "viewer",
+    "open_audio": "viewer",  # el editor de audio, o la aplicación del sistema
     "open_json": "viewer",  # viewer: el visor de JSON del programa; system: la aplicación predeterminada
     "open_markdown": "editor",  # editor: el de doble vista del programa; system: la aplicación predeterminada
     "tree_level_colors": True,

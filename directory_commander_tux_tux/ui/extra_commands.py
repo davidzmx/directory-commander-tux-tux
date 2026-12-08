@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
                                QLabel, QMenu, QMessageBox, QSizePolicy, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
-from ..core import archive, favorites, folder_formats, frequent, fsops, remote, settings_io
+from ..core import archive, audio_edit, favorites, folder_formats, frequent, fsops, media_info, remote, settings_io
+from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from ..core.fsops import Collision, OpResult
 from ..core.listing import COMPUTER_PATH, path_states, listing_text, location_label
 from . import image_ops, sftp, theme
@@ -219,6 +220,20 @@ class ExtraCommands:
         self.statusBar().showMessage(tr("Imágenes: se abren con el visualizador interno") if new_mode == "viewer"
                                      else tr("Imágenes: se abren con la aplicación del sistema"), 3000)
 
+    def _set_openaudio(self, value: str) -> None:
+        val = value.lower().strip()
+        if val in ("toggle", "cycle"):
+            new_mode = "system" if self.config.get("open_audio", "viewer") == "viewer" else "viewer"
+        elif val in ("viewer", "internal", "on", "yes", "1"):
+            new_mode = "viewer"
+        elif val in ("system", "default", "off", "no", "0"):
+            new_mode = "system"
+        else:
+            raise ValueError(tr("Valor no válido para OPENAUDIO: {value}", value=value))
+        self.config["open_audio"] = new_mode
+        self.statusBar().showMessage(tr("Audio: se abre con el editor interno") if new_mode == "viewer"
+                                     else tr("Audio: se abre con la aplicación del sistema"), 3000)
+
     def _set_checkboxmode(self, value: str) -> None:
         for view in self.all_views():
             view.set_check_mode(_turn(value, view.model.check_mode))
@@ -256,6 +271,41 @@ class ExtraCommands:
         self._set_hidden(value)
 
     # ---------------------------------------------------------------- imágenes
+    def _cmd_audio(self, cmd) -> None:
+        """EDIT abre el audio seleccionado en el editor, aunque se abra con otro programa. CONVERT convierte los audios seleccionados, o saca
+        el audio de los vídeos, cada uno en un archivo nuevo; lo hace FFmpeg como un trabajo más."""
+        entries = [e for e in self.source.selected_entries() if not e.is_dir and os.path.isfile(e.path)
+                   and (e.extension in AUDIO_EXTENSIONS or e.extension in VIDEO_EXTENSIONS)]
+        if not entries:
+            self.statusBar().showMessage(tr("Selecciona uno o más archivos de audio o de vídeo"), 4000)
+            return
+        if cmd.has("EDIT"):
+            sounds = [e for e in entries if e.extension in AUDIO_EXTENSIONS]
+            if sounds:
+                self._open_file(self.source, sounds[0], internal=True)
+            return
+        if not cmd.has("CONVERT"):
+            raise ValueError(tr("Audio necesita CONVERT o EDIT"))
+        ffmpeg = media_info.find_tool("ffmpeg", self.config.get("ffmpeg_dir", ""))
+        if ffmpeg is None:
+            QMessageBox.information(self, APP_NAME, tr("Para convertir audio hace falta FFmpeg.\nPuedes indicar su carpeta en Preferencias › General › Programas."))
+            return
+        from .audio_export import ConvertDialog
+
+        paths = [e.path for e in entries]
+        dialog = ConvertDialog(paths, self.config, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        fmt, folder = dialog.picker.value(), dialog.target_folder
+
+        def work(sink) -> OpResult:
+            created, failed = audio_edit.convert(ffmpeg, paths, folder, fmt, sink=sink)
+            return OpResult(done=len(created), errors=[(os.path.basename(path), message) for path, message in failed],
+                            placed=[(path, path, True) for path in created],
+                            summary=tr("{count} archivos convertidos", count=len(created)))
+
+        self.jobs.start(tr("Convertir audio"), work, self._push_created)
+
     def _cmd_image(self, cmd) -> None:
         paths = [e.path for e in self.source.selected_entries()
                  if e.extension in IMAGE_EXTENSIONS and os.path.isfile(e.path)]

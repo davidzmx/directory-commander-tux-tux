@@ -36,6 +36,8 @@ _SHAPES = {
     "aimarks": '<path d="M3 4h8l10 10-7 7L3 11z"/><circle cx="7.500" cy="8.500" r="1.300"/>'
                '<path d="M18.500 1l1.200 2.800L22.500 5l-2.800 1.200L18.500 9l-1.200-2.800L14.500 5l2.800-1.200z" fill="{a}" stroke="{a}" stroke-width="1"/>',
     "openvideos": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M10 8.5v7l6-3.5z" fill="{a}"/>',
+    "openaudio": '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5" fill="{a}"/>',
+    "effects": '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2" fill="{a}"/><circle cx="9" cy="12" r="2" fill="{a}"/><circle cx="17" cy="18" r="2" fill="{a}"/>',
     "openvideossystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M9 9.5v5l4.5-2.5z"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
     "openimages": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700" fill="{a}" stroke="none"/><path d="M4 18l6-5 3 3 3-3 4 4"/>',
     "openimagessystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700"/><path d="M4 18l5-4 2.5 2.5 2.5-2.5 3 4"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
@@ -46,6 +48,7 @@ _SHAPES = {
     "delete": '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
     "deletepermanent": '<path d="M5 5l14 14M19 5L5 19" stroke-width="2.400"/>',
     "undo": '<path d="M8 5L3 10l5 5"/><path d="M3 10h11a6 6 0 0 1 0 12h-3"/>',
+    "redo": '<path d="M16 5l5 5-5 5"/><path d="M21 10H10a6 6 0 0 0 0 12h3"/>',
     "selectall": '<rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/><path d="M8 12l3 3 5-6" stroke="{a}" stroke-width="2.200"/>',
     "selectnone": '<rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/>',
     "selectinvert": '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 20L20 4V20z" fill="{c}" stroke="none"/>',

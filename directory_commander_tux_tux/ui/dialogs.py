@@ -238,6 +238,10 @@ class PreferencesDialog(QDialog):
         for label, value in ((tr("Visor interno"), "viewer"), (tr("Aplicación predeterminada del sistema"), "system")):
             self.open_videos.addItem(label, value)
         self.open_videos.setCurrentIndex(max(0, self.open_videos.findData(config.get("open_videos", "viewer"))))
+        self.open_audio = QComboBox()
+        for label, value in ((tr("Editor de audio interno"), "viewer"), (tr("Aplicación predeterminada del sistema"), "system")):
+            self.open_audio.addItem(label, value)
+        self.open_audio.setCurrentIndex(max(0, self.open_audio.findData(config.get("open_audio", "viewer"))))
         self.open_markdown = QComboBox()
         for label, value in ((tr("Editor interno, con el texto y cómo se ve"), "editor"), (tr("Aplicación predeterminada del sistema"), "system")):
             self.open_markdown.addItem(label, value)
@@ -364,6 +368,7 @@ class PreferencesDialog(QDialog):
         browsing.addRow(tr("Animaciones que se recuerdan:"), self.hover_animations_kept)
         opening.addRow(tr("Abrir las imágenes con:"), self.open_images)
         opening.addRow(tr("Abrir los vídeos con:"), self.open_videos)
+        opening.addRow(tr("Abrir el audio con:"), self.open_audio)
         opening.addRow(tr("Abrir los Markdown con:"), self.open_markdown)
         opening.addRow(tr("Abrir los JSON con:"), self.open_json)
         opening.addRow(tr("Abrir los comprimidos con:"), self.open_archives)
@@ -765,6 +770,7 @@ class PreferencesDialog(QDialog):
         config["hover_animations_kept"] = self.hover_animations_kept.value()
         config["open_images"] = self.open_images.currentData()
         config["open_videos"] = self.open_videos.currentData()
+        config["open_audio"] = self.open_audio.currentData()
         config["open_archives"] = self.open_archives.currentData()
         config["open_markdown"] = self.open_markdown.currentData()
         config["open_json"] = self.open_json.currentData()

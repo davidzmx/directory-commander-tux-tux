@@ -239,25 +239,49 @@ def run_export(parent, ffmpeg: str, source: str, target: str, ranges: list[tuple
                one_per_segment: bool = False, extension: str = "") -> None:
     """En segundo plano, con una ventana de progreso que permite cancelar. `on_saved(lista de archivos)` al terminar bien.
     Si se cancela a mitad de varios archivos, los ya terminados se quedan."""
-    total = sum(end - start for start, end in ranges)
     shown = os.path.basename(target) if not one_per_segment else tr("{count} archivos", count=len(ranges))
-    progress = QProgressDialog(tr("Exportando {basename}…", basename=shown), tr("Cancelar"), 0, total, parent)
-    progress.setWindowTitle(tr("Exportar los segmentos") if len(ranges) > 1 else tr("Exportar el segmento"))
+    run_with_progress(parent, tr("Exportar los segmentos") if len(ranges) > 1 else tr("Exportar el segmento"),
+                      tr("Exportando {basename}…", basename=shown), sum(end - start for start, end in ranges),
+                      lambda sink: export_segments(ffmpeg, source, target, ranges, options, one_per_segment, extension, sink),
+                      on_saved, tr("No se pudo exportar el segmento: {exc}"))
+
+
+class Scaled:
+    """El progreso en milésimas, sea cual sea el total que dé el trabajo: la ventana de progreso no lo sabe de antemano."""
+
+    def __init__(self, sink, scale: int) -> None:
+        self._sink, self._scale = sink, scale
+
+    def check(self) -> None:
+        self._sink.check()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._sink.is_cancelled
+
+    def report(self, done: int, total: int, name: str) -> None:
+        self._sink.report(done * self._scale // max(1, total), self._scale, name)
+
+
+def run_with_progress(parent, title: str, label: str, total: int, work, on_done, failure: str) -> None:
+    """`work(sink)` en segundo plano, con una ventana de progreso de 0 a `total` que permite cancelar. `on_done(resultado)` al
+    terminar bien; si falla, `failure` con {exc}. Cancelar no es un fallo: no se avisa."""
+    progress = QProgressDialog(label, tr("Cancelar"), 0, max(1, total), parent)
+    progress.setWindowTitle(title)
     progress.setWindowModality(Qt.WindowModality.WindowModal)
     progress.setMinimumDuration(0)
     progress.setValue(0)
 
-    def done(paths: list[str]) -> None:
+    def done(result) -> None:
         progress.close()
-        on_saved(paths)
+        on_done(result)
 
     def failed(exc) -> None:
         progress.close()
         if not isinstance(exc, Cancelled):
-            QMessageBox.warning(parent, APP_NAME, tr("No se pudo exportar el segmento: {exc}", exc=exc))
+            QMessageBox.warning(parent, APP_NAME, failure.format(exc=exc))
 
-    call = run_bg(lambda sink: export_segments(ffmpeg, source, target, ranges, options, one_per_segment, extension, sink), done, failed,
-                  lambda value: progress.setValue(min(total, value[0])) if progress.isVisible() else None)
+    call = run_bg(work, done, failed, lambda value: progress.setValue(min(max(1, total), value[0])) if progress.isVisible() else None)
     progress.canceled.connect(call.cancel)
     parent._clip_export = (call, progress)  # que no se destruyan mientras trabaja
 

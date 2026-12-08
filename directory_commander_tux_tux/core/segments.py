@@ -38,19 +38,42 @@ def add(segments: list[Segment], start: int, end: int) -> list[Segment]:
     return sorted(result, key=lambda s: s.start)
 
 
-def move_edge(segments: list[Segment], index: int, edge: str, position: int, duration: int | None = None) -> list[Segment]:
+def move_edge(segments: list[Segment], index: int, edge: str, position: int, duration: int | None = None,
+              together: bool = False) -> list[Segment]:
     """Mueve el inicio (`edge` "start") o el fin ("end") de un segmento. No pasa por encima de sus vecinos ni deja el segmento
-    más corto que un fotograma; tampoco sale del vídeo. Devuelve los segmentos con el cambio; si no se puede, como estaban."""
+    más corto que un fotograma; tampoco sale del vídeo. Con `together`, un borde que comparte con el vecino, como entre dos pistas
+    divididas, mueve los dos: es el punto de corte. Devuelve los segmentos con el cambio; si no se puede, como estaban."""
     if not 0 <= index < len(segments) or edge not in ("start", "end"):
         return list(segments)
     result = [Segment(s.start, s.end, s.chosen) for s in segments]
     segment = result[index]
+    neighbour = index + 1 if edge == "end" else index - 1
+    if together and 0 <= neighbour < len(result) and (result[neighbour].start == segment.end if edge == "end" else result[neighbour].end == segment.start):
+        first, second = (segment, result[neighbour]) if edge == "end" else (result[neighbour], segment)
+        first.end = second.start = max(first.start + MIN_SEGMENT_MS, min(position, second.end - MIN_SEGMENT_MS))
+        return result
     if edge == "start":
         floor = result[index - 1].end if index > 0 else 0
         segment.start = max(floor, min(position, segment.end - MIN_SEGMENT_MS))
     else:
         ceiling = result[index + 1].start if index + 1 < len(result) else (duration if duration else max(position, segment.end))
         segment.end = min(ceiling, max(position, segment.start + MIN_SEGMENT_MS))
+    return result
+
+
+def split(segments: list[Segment], position: int, duration: int) -> list[Segment]:
+    """Divide en dos el segmento en que está `position`, en dos que se tocan; sin ninguno, el audio entero. Fuera de los segmentos,
+    o tan cerca de un borde que una parte quedaría más corta de lo mínimo, como estaban."""
+    if not segments:
+        if MIN_SEGMENT_MS <= position <= duration - MIN_SEGMENT_MS:
+            return [Segment(0, position), Segment(position, duration)]
+        return []
+    result = []
+    for segment in segments:
+        if segment.start + MIN_SEGMENT_MS <= position <= segment.end - MIN_SEGMENT_MS:
+            result += [Segment(segment.start, position, segment.chosen), Segment(position, segment.end, segment.chosen)]
+        else:
+            result.append(Segment(segment.start, segment.end, segment.chosen))
     return result
 
 
