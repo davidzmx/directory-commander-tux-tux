@@ -393,6 +393,17 @@ def format_size(size: int) -> str:
     return f"{size} B"
 
 
+def compact_size(size: int) -> str:
+    """El tamaño de un disco, corto y sin espacio, como se suele escribir: «932GB», «1.82TB», «3.64TB»."""
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if value < 1024 or unit == "PB":
+            text = f"{value:.2f}".rstrip("0").rstrip(".") if value < 100 else f"{value:.0f}"
+            return f"{text}{unit}"
+        value /= 1024
+    return f"{size}B"
+
+
 def format_percent(part: float, total: float) -> str:
     """El porcentaje, sin decimales salvo cerca de los extremos: 4 GB libres de 931 no son el 0 %, ni lo ocupado el 100 %.
     Solo es 0 o 100 si lo es de verdad."""

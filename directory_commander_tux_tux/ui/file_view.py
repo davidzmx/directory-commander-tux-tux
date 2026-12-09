@@ -553,7 +553,8 @@ class TileDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         t = theme.current()
         painter.setPen(QColor(t.sel_text if selected else t.dir_text if entry.is_dir else t.text))
-        elided = option.fontMetrics.elidedText(entry.display_name, Qt.TextElideMode.ElideMiddle, text_rect.width())
+        mode = option.widget.textElideMode() if option.widget is not None else Qt.TextElideMode.ElideMiddle
+        elided = option.fontMetrics.elidedText(entry.display_name, mode, text_rect.width())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, elided)
         painter.setPen(QColor(t.sel_text if selected else t.dim))
         painter.drawText(text_rect.adjusted(0, option.fontMetrics.height() + 2, 0, 0),
@@ -1050,13 +1051,9 @@ class ItemsView(_DropMixin, QListView):
     def selectionChanged(self, selected, deselected) -> None:
         super().selectionChanged(selected, deselected)
         if self.list_mode:
-            # Qt solo vuelve a pintar la celda del archivo: el nombre entero llega más allá, y al quitar la selección
-            # tiene que volver a verse lo que tapaba.
-            width = self.viewport().width()
-            for index in selected.indexes() + deselected.indexes():
-                cell = self.visualRect(index)
-                if cell.isValid():
-                    self.viewport().update(QRect(cell.left(), cell.top(), width - cell.left(), cell.height()))
+            # Qt solo vuelve a pintar la celda del archivo: el nombre entero llega más allá, y al quitar la selección (o al
+            # seleccionar otro más, que lo deja cortado) tiene que volver a verse lo que tapaba.
+            self.viewport().update()
 
     def full_name_box(self, index: QModelIndex) -> QRect | None:
         """En la lista: donde va el nombre entero de un archivo que no cabe en su columna, o None si cabe."""
@@ -1073,9 +1070,12 @@ class ItemsView(_DropMixin, QListView):
         return overflow_box(self, text, cell, entry.display_name, option.fontMetrics)
 
     def _paint_full_names(self) -> None:
-        """Como en detalles: el nombre seleccionado que no cabe se ve entero, aunque tape la columna de al lado."""
+        """Como en detalles: el nombre seleccionado que no cabe se ve entero, aunque tape la columna de al lado. Solo con uno
+        seleccionado: con varios, los nombres enteros se montarían unos sobre otros (como en otros exploradores, se ven cortados)."""
         selection = self.selectionModel()
         if selection is None or not selection.hasSelection():
+            return
+        if len([index for index in selection.selectedIndexes() if index.column() == 0]) != 1:
             return
         area = self.viewport().rect()
         editing = self.state() == QAbstractItemView.State.EditingState
@@ -2622,6 +2622,14 @@ class FileView(QWidget):
     def set_expandable(self, enabled: bool) -> None:
         self.model.expandable = enabled
         self.refresh(resort=True)
+
+    def set_name_elide(self, mode: str) -> None:
+        """Cómo se recorta un nombre que no cabe en la lista y en los iconos: «middle», por la mitad, con el principio y la
+        extensión a la vista; «end», con «…» al final. En detalles se recorta siempre al final."""
+        elide = Qt.TextElideMode.ElideRight if mode == "end" else Qt.TextElideMode.ElideMiddle
+        if self.thumbs.textElideMode() != elide:
+            self.thumbs.setTextElideMode(elide)
+            self.thumbs.viewport().update()
 
     def set_level_colors(self, enabled: bool) -> None:
         self.details.level_colors = self.thumbs.level_colors = enabled

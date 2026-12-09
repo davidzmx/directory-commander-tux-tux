@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import struct
+import weakref
 
 from PySide6.QtCore import QMimeData, QUrl
 from PySide6.QtWidgets import QApplication
@@ -27,6 +28,51 @@ def build_mime(paths: list[str], cut: bool) -> QMimeData:
     mime.setData(_WINDOWS_MIME, effect)
     mime.setData(_WINDOWS_EFFECT, effect)
     return mime
+
+
+_cut: frozenset[str] = frozenset()  # lo cortado que está en el portapapeles: sus iconos se ven atenuados
+
+
+def _key(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+def is_cut(path: str) -> bool:
+    """Si `path` está cortado (Ctrl+X) en el portapapeles, de este programa o de otro explorador."""
+    return bool(_cut) and _key(path) in _cut
+
+
+_listeners: list = []
+
+
+def _clipboard_changed() -> None:
+    global _cut
+    try:
+        paths, cut = read_files()
+    except RuntimeError:
+        return  # la aplicación se está cerrando
+    now = frozenset(_key(path) for path in paths) if cut else frozenset()
+    if now == _cut:
+        return
+    _cut = now
+    for reference in list(_listeners):
+        listener = reference()
+        if listener is None:  # la ventana que lo pidió ya no existe
+            _listeners.remove(reference)
+            continue
+        try:
+            listener()
+        except RuntimeError:  # o se está cerrando
+            _listeners.remove(reference)
+
+
+def watch(on_change) -> None:
+    """Sigue el portapapeles: cuando cambia lo cortado, llama a `on_change()` (de cada ventana) para volver a pintar los iconos."""
+    if not _listeners:
+        QApplication.clipboard().dataChanged.connect(_clipboard_changed)
+    # Sin retener la ventana: si se cierra, deja de avisarse sola.
+    _listeners.append(weakref.WeakMethod(on_change) if hasattr(on_change, "__self__") else (lambda: on_change))
+    _clipboard_changed()
 
 
 def set_files(paths: list[str], cut: bool) -> None:

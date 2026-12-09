@@ -9,7 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMenu, QToolButton
 
 from directory_commander_tux_tux.core import fsops, windows_shell
-from directory_commander_tux_tux.core.config import CONFIG_VERSION, DEFAULT_TOOLBAR, SINGLE_CLICK_COMMAND, THEME_TOGGLE_COMMAND, VIEW_MODES_COMMAND, Config
+from directory_commander_tux_tux.core.config import CONFIG_VERSION, DEFAULT_TOOLBAR, OPEN_AUDIO_COMMAND, SINGLE_CLICK_COMMAND, THEME_TOGGLE_COMMAND, VIEW_MODES_COMMAND, Config
 from directory_commander_tux_tux.core.windows_shell import ShellItem
 from directory_commander_tux_tux.ui import theme
 from directory_commander_tux_tux.ui.dialogs import PreferencesDialog
@@ -118,7 +118,7 @@ def test_theme_button_from_following_the_desktop(window, monkeypatch):
     assert window.config["theme"] == "dark"
 
 
-@pytest.mark.parametrize("stored,expected_extra", [([{"label": "Mío", "commands": ["Go UP"], "children": []}], 10), ([{"label": "x", "commands": [THEME_TOGGLE_COMMAND]}], 9)])
+@pytest.mark.parametrize("stored,expected_extra", [([{"label": "Mío", "commands": ["Go UP"], "children": []}], 11), ([{"label": "x", "commands": [THEME_TOGGLE_COMMAND]}], 10)])
 def test_old_configuration_gets_the_theme_button(tmp_path, stored, expected_extra):
     # Los botones de metadatos, de la terminal, de comparar, de los marcos y de abrir con un clic también se añaden a las barras anteriores a la v6.
     (tmp_path / "config.json").write_text(json.dumps({"config_version": 3, "toolbar": stored}), encoding="utf-8")
@@ -132,7 +132,7 @@ def test_the_single_click_button_comes_right_after_the_view_modes_one(tmp_path):
     assert commands.index([SINGLE_CLICK_COMMAND]) == commands.index([VIEW_MODES_COMMAND]) + 1
     stored = [{"label": "Vistas", "commands": [VIEW_MODES_COMMAND]}, {"label": "Mío", "commands": ["Go UP"]}]
     (tmp_path / "config.json").write_text(json.dumps({"config_version": 24, "toolbar": stored}), encoding="utf-8")
-    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[VIEW_MODES_COMMAND], [SINGLE_CLICK_COMMAND], ["Go UP"]]
+    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[VIEW_MODES_COMMAND], [SINGLE_CLICK_COMMAND], ["Go UP"], [OPEN_AUDIO_COMMAND]]
 
 
 OLD_VIEW_CYCLE = "Set VIEW=Cycle,LargeIcons,SmallIcons,List,Details,Tiles,Thumbnails"  # el de las barras de versiones anteriores
@@ -141,19 +141,19 @@ OLD_VIEW_CYCLE = "Set VIEW=Cycle,LargeIcons,SmallIcons,List,Details,Tiles,Thumbn
 def test_the_single_click_button_finds_the_old_view_modes_button(tmp_path):
     stored = [{"label": "Vistas", "commands": [OLD_VIEW_CYCLE]}, {"label": "Dual", "commands": ["Set DUAL=Toggle"]}]
     (tmp_path / "config.json").write_text(json.dumps({"config_version": 24, "toolbar": stored}), encoding="utf-8")
-    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[OLD_VIEW_CYCLE], [SINGLE_CLICK_COMMAND], ["Set DUAL=Toggle"]]
+    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[OLD_VIEW_CYCLE], [SINGLE_CLICK_COMMAND], ["Set DUAL=Toggle"], [OPEN_AUDIO_COMMAND]]
 
 
 def test_the_single_click_button_left_at_the_end_moves_next_to_the_view_modes_one(tmp_path):
     button = {"label": "Abrir con un clic", "commands": [SINGLE_CLICK_COMMAND]}
     stored = [{"label": "Vistas", "commands": [OLD_VIEW_CYCLE]}, {"label": "Dual", "commands": ["Set DUAL=Toggle"]}, button]
     (tmp_path / "config.json").write_text(json.dumps({"config_version": 25, "toolbar": stored}), encoding="utf-8")
-    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[OLD_VIEW_CYCLE], [SINGLE_CLICK_COMMAND], ["Set DUAL=Toggle"]]
+    assert [item["commands"] for item in Config(str(tmp_path))["toolbar"]] == [[OLD_VIEW_CYCLE], [SINGLE_CLICK_COMMAND], ["Set DUAL=Toggle"], [OPEN_AUDIO_COMMAND]]
     # Si el usuario ya lo había movido a otro sitio, se respeta.
     moved = [{"label": "Vistas", "commands": [OLD_VIEW_CYCLE]}, button, {"label": "Dual", "commands": ["Set DUAL=Toggle"]}]
     (tmp_path / "otra").mkdir()
     (tmp_path / "otra" / "config.json").write_text(json.dumps({"config_version": 25, "toolbar": moved[::-1]}), encoding="utf-8")
-    assert [item["commands"][0] for item in Config(str(tmp_path / "otra"))["toolbar"]] == ["Set DUAL=Toggle", SINGLE_CLICK_COMMAND, OLD_VIEW_CYCLE]
+    assert [item["commands"][0] for item in Config(str(tmp_path / "otra"))["toolbar"]] == ["Set DUAL=Toggle", SINGLE_CLICK_COMMAND, OLD_VIEW_CYCLE, OPEN_AUDIO_COMMAND]
 
 
 def test_the_single_click_button_turns_the_option_on_and_off(window):

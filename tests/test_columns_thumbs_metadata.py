@@ -130,7 +130,8 @@ def test_the_marks_button_shows_and_hides_them(window, tmp_path):
     assert window.config.get("show_generation_marks") is False and window.source.model.generation_marks is False
     labels = [button.get("label") for button in window.config["toolbar"]]
     assert labels.index("Marcas de IA") < labels.index("Mostrar imágenes")
-    assert labels.index("Abrir vídeos") == labels.index("Marcas de IA") + 1
+    assert labels.index("Abrir audio") == labels.index("Marcas de IA") + 1
+    assert labels.index("Abrir vídeos") == labels.index("Abrir audio") + 1
     assert labels.index("Abrir imágenes") == labels.index("Abrir vídeos") + 1
     assert labels.index("Mostrar imágenes") == labels.index("Abrir imágenes") + 1
     window.run_command(GENERATION_MARKS_COMMAND)
@@ -1317,3 +1318,21 @@ def test_open_videos_and_images_switch(window):
 
 
 
+
+
+def test_open_audio_button_sits_right_before_the_videos_one_and_switches(window, tmp_path):
+    from directory_commander_tux_tux.core.config import DEFAULT_TOOLBAR, OPEN_AUDIO_COMMAND, OPEN_VIDEOS_COMMAND, Config
+    commands = [(item.get("commands") or [None])[0] for item in DEFAULT_TOOLBAR]
+    assert commands.index(OPEN_AUDIO_COMMAND) == commands.index(OPEN_VIDEOS_COMMAND) - 1
+    action = next(action for action, kind in window._open_media_actions if kind == "open_audio")
+    assert action.isCheckable() and action.isChecked()  # de serie, el editor interno
+    window.run_command(OPEN_AUDIO_COMMAND)
+    assert window.config["open_audio"] == "system" and not action.isChecked() and "sistema" in action.toolTip()
+    window.run_command("Set OPENAUDIO=viewer")
+    assert window.config["open_audio"] == "viewer" and action.isChecked()
+    # Una barra guardada antes, con el de vídeos: el de audio aparece justo delante.
+    video = next(item for item in DEFAULT_TOOLBAR if (item.get("commands") or [None])[0] == OPEN_VIDEOS_COMMAND)
+    (tmp_path / "config.json").write_text(json.dumps({"config_version": 26, "toolbar": [{"label": "Mío", "commands": ["Go UP"]}, video]}),
+                                          encoding="utf-8")
+    stored = [(item.get("commands") or [None])[0] for item in Config(str(tmp_path))["toolbar"]]
+    assert stored == ["Go UP", OPEN_AUDIO_COMMAND, OPEN_VIDEOS_COMMAND]

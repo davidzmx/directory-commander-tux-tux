@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import archive, remote
+from . import archive, remote, win_copy
 from .i18n import tr
 
 CHUNK = 1024 * 1024
@@ -93,6 +93,65 @@ class TransferState:
     current_size: int = 0
     current_done: int = 0
     skip_requested: bool = False
+    # Cada archivo de la operación: [origen, tamaño, estado, detalle]. Están todos desde el principio, «pending»; después,
+    # «copying», «ok», «skipped» o «error» (el detalle, el motivo). La ventana de progreso lo enseña con «Más».
+    files: list = field(default_factory=list)
+    _rows: dict = field(default_factory=dict)  # ruta (normalizada): su fila
+    failed: int = 0  # cuántas filas están en «error», para filtrar la lista sin recorrerla
+
+    def set_status(self, row: list, status: str, detail: str | None = None) -> None:
+        if (row[2] == "error") != (status == "error"):
+            self.failed += 1 if status == "error" else -1
+        row[2] = status
+        if detail is not None:
+            row[3] = detail
+
+    def plan(self, sources: list[str], sink=None) -> None:
+        """Todos los archivos que se van a copiar, antes de empezar, para verlos en la lista desde el principio."""
+        for source in sources:
+            if os.path.isdir(source) and not os.path.islink(source):
+                for folder, _dirs, names in os.walk(source):
+                    if sink is not None:
+                        sink.check()
+                    for name in sorted(names):
+                        self._plan_one(os.path.join(folder, name))
+            else:
+                self._plan_one(source)
+
+    def _plan_one(self, path: str) -> None:
+        try:
+            size = os.path.getsize(path) if not os.path.islink(path) else 0
+        except OSError:
+            size = 0
+        self._rows[os.path.normcase(os.path.abspath(path))] = len(self.files)
+        self.files.append([path, size, "pending", ""])
+
+    def file_started(self, path: str, size: int) -> list:
+        position = self._rows.get(os.path.normcase(os.path.abspath(path)))
+        if position is not None:
+            row = self.files[position]
+            row[2] = "copying"
+            return row
+        row = [path, size, "copying", ""]
+        self._rows[os.path.normcase(os.path.abspath(path))] = len(self.files)
+        self.files.append(row)
+        return row
+
+    def mark_tree(self, path: str, status: str, detail: str | None = None) -> None:
+        """Un archivo, o todo lo que hay dentro de una carpeta, de una vez: al moverla entera en el mismo disco, u omitirla."""
+        key = os.path.normcase(os.path.abspath(path))
+        position = self._rows.get(key)
+        if position is not None and not _is_real_dir(path):  # un archivo: sin recorrer toda la lista (pueden ser miles)
+            self.set_status(self.files[position], status, detail)
+            return
+        prefix = key.rstrip("\\/") + os.sep
+        found = False
+        for known, position in list(self._rows.items()):
+            if known == key or known.startswith(prefix):
+                self.set_status(self.files[position], status, detail)
+                found = True
+        if not found:
+            self.set_status(self.file_started(path, 0), status, detail)
 
 
 class ProgressSink:
@@ -103,6 +162,27 @@ class ProgressSink:
         self._cancel = threading.Event()
         self._paused = threading.Event()
         self.transfer: TransferState | None = None
+        # Orígenes que se suman a una copia en marcha con el mismo origen y destino (ver `add_sources`).
+        self._more_lock = threading.Lock()
+        self._more: list[str] = []
+        self.accepts_more = False  # solo mientras una copia local puede recogerlos
+
+    def add_sources(self, paths: list[str]) -> bool:
+        """Suma `paths` a la copia o movimiento en marcha. False si ya no puede (terminando, cancelada, o no es local):
+        entonces hay que hacerlo aparte."""
+        with self._more_lock:
+            if not self.accepts_more or self._cancel.is_set():
+                return False
+            self._more.extend(paths)
+            return True
+
+    def take_sources(self, last: bool = False) -> list[str]:
+        """Lo que se ha sumado desde la última vez. Con `last`, ya no se acepta nada más (la copia va a terminar)."""
+        with self._more_lock:
+            more, self._more = self._more, []
+            if last and not more:
+                self.accepts_more = False
+            return more
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -298,16 +378,33 @@ def drop_operation(paths: list[str], dest_dir: str, force_move: bool = False, fo
 
 class _Transfer:
     def __init__(self, move: bool, policy: Collision, sink: ProgressSink, total: int, result: OpResult,
-                 state: TransferState | None = None, ask=None, verify: bool = False) -> None:
+                 state: TransferState | None = None, ask=None, verify: bool = False, ask_protected=None) -> None:
         self.move, self.policy, self.sink, self.total, self.result = move, policy, sink, total, result
         self.verify = verify
         self.ask = ask
+        self.protected = ProtectedFiles(ask_protected)
         self.skip_identical = False
         self.state = state or TransferState()
         self.bytes_done = 0
         self.current = ""
         self.final_dest = ""
         self._last_report = 0.0
+        self.later: list[str] = []  # orígenes sumados con la copia ya en marcha: se copian al final
+
+    def absorb(self, last: bool = False) -> list[str]:
+        """Mide y añade a la lista lo que se ha sumado a esta copia. Devuelve los orígenes nuevos."""
+        more = [src for src in self.sink.take_sources(last) if os.path.normcase(os.path.abspath(src)) not in self.state._rows
+                and not any(os.path.normcase(src) == os.path.normcase(known) for known in self.later)]
+        if not more:
+            return []
+        sizes = [tree_size(src, self.sink) for src in more]
+        self.state.plan(more, self.sink)
+        added = sum(size for size, _count in sizes)
+        self.total += added
+        self.state.total_bytes += added
+        self.state.total_items += sum(count for _size, count in sizes)
+        self.later.extend(more)
+        return more
 
     def add(self, nbytes: int) -> None:
         self.bytes_done += nbytes
@@ -319,6 +416,8 @@ class _Transfer:
             self.sink.report(self.bytes_done, self.total, self.current)
 
     def _begin_item(self, name: str, size: int) -> None:
+        if self.sink.accepts_more:
+            self.absorb()
         self.current = name
         state = self.state
         state.current_name, state.current_size, state.current_done, state.skip_requested = name, size, 0, False
@@ -326,6 +425,7 @@ class _Transfer:
     def _count_without_copying(self, src: str) -> None:
         """Lo que no se copia también cuenta como hecho: si no, las barras nunca llegarían al final."""
         size, count = tree_size(src)
+        self.state.mark_tree(src, "skipped")
         self._begin_item(os.path.basename(src), size)
         self.add(size)
         self.state.items_done += count
@@ -333,6 +433,11 @@ class _Transfer:
     def chunk(self, nbytes: int) -> None:
         self.sink.check()
         self.add(nbytes)
+
+    def _fail(self, path: str, reason: str) -> None:
+        """Un error que se anota y se ve en la lista de archivos, con su motivo."""
+        self.result.errors.append((path, reason))
+        self.state.mark_tree(path, "error", reason)
 
     def _place_top(self, src: str, dest: str) -> None:
         existed = os.path.lexists(dest)
@@ -435,7 +540,7 @@ class _Transfer:
         if os.path.lexists(dest):
             dest_is_dir = _is_real_dir(dest)
             if src_is_dir != dest_is_dir:
-                self.result.errors.append((src, tr("El destino existe y es de otro tipo (carpeta/archivo)")))
+                self._fail(src, tr("El destino existe y es de otro tipo (carpeta/archivo)"))
                 return False
             if not src_is_dir:
                 dest = self._resolve(src, dest)
@@ -451,6 +556,7 @@ class _Transfer:
             try:
                 size, count = tree_size(src)
                 os.rename(src, dest)
+                self.state.mark_tree(src, "ok")  # en el mismo disco, se mueve de una vez, con lo que lleve dentro
                 self._begin_item(os.path.basename(src), size)
                 self.add(size)
                 self.state.items_done += count
@@ -468,9 +574,13 @@ class _Transfer:
             self._undo_rename_old(dest)
         if ok and self.move:
             try:
-                remove_tree(src)
+                remove_tree(src, self.protected)
+            except _SkippedProtected:
+                self.result.skipped += 1  # copiado; el original, protegido, se quedó donde estaba porque así se eligió
+                self.final_dest = dest
+                return False
             except OSError as exc:
-                self.result.errors.append((src, tr("Copiado, pero no se pudo borrar el origen: {exc}", exc=exc)))
+                self._fail(src, tr("Copiado, pero no se pudo borrar el origen: {exc}", exc=exc))
                 return False
         self.final_dest = dest
         return ok
@@ -481,14 +591,14 @@ class _Transfer:
             with os.scandir(src) as it:
                 children = [item.name for item in it]
         except OSError as exc:
-            self.result.errors.append((src, str(exc)))
+            self._fail(src, str(exc))
             return False
         ok = True
         for child in children:
             try:
                 ok = self._place(os.path.join(src, child), os.path.join(dest, child)) and ok
             except OSError as exc:
-                self.result.errors.append((os.path.join(src, child), str(exc)))
+                self._fail(os.path.join(src, child), str(exc))
                 ok = False
         try:
             shutil.copystat(src, dest)
@@ -500,6 +610,11 @@ class _Transfer:
 
     def _copy_leaf(self, src: str, dest: str) -> bool:
         try:
+            size = os.path.getsize(src) if not os.path.islink(src) else 0
+        except OSError:
+            size = 0
+        row = self.state.file_started(src, size)
+        try:
             if os.path.islink(src):
                 if os.path.lexists(dest):
                     os.unlink(dest)
@@ -510,13 +625,19 @@ class _Transfer:
             self.add(max(0, self.state.current_size - self.state.current_done))
             self.state.items_done += 1
             self.result.skipped += 1
+            self.state.set_status(row, "skipped")
             return False
         except OSError as exc:
             self.state.items_done += 1
             self.result.errors.append((src, str(exc)))
+            self.state.set_status(row, "error", str(exc))
             return False
+        except BaseException:
+            self.state.set_status(row, "skipped")  # cancelado a medias: este no llegó a copiarse
+            raise
         self.state.items_done += 1
         self.result.done += 1
+        self.state.set_status(row, "ok")
         return True
 
     def _copy_file(self, src: str, dest: str) -> None:
@@ -526,18 +647,10 @@ class _Transfer:
         self._begin_item(os.path.basename(src), os.path.getsize(src))
         original = hashlib.blake2b() if self.verify else None
         try:
-            with open(src, "rb") as fin, open(tmp, "wb") as fout:
-                while chunk := fin.read(CHUNK):
-                    self.sink.check()
-                    if self.state.skip_requested:
-                        raise _SkipFile()
-                    fout.write(chunk)
-                    if original is not None:
-                        original.update(chunk)
-                    self.add(len(chunk))
-                if original is not None:
-                    fout.flush()
-                    os.fsync(fout.fileno())  # que esté en el disco, para releer lo que de verdad quedó escrito
+            if original is None and win_copy.available:
+                self._copy_with_windows(src, tmp)
+            else:
+                self._copy_by_chunks(src, tmp, original)
             if original is not None and _written_hash(tmp, self.sink) != original.digest():
                 raise OSError(tr("La copia no es igual al original: se ha descartado"))
             try:
@@ -549,6 +662,35 @@ class _Transfer:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
+
+    def _copy_with_windows(self, src: str, tmp: str) -> None:
+        """Con la copia del sistema: lee y escribe a la vez, como los exploradores de Windows."""
+        sink, state = self.sink, self.state
+
+        def stop() -> str:
+            return "cancel" if sink.is_cancelled else "skip" if state.skip_requested else ""
+
+        try:
+            win_copy.copy_file(src, tmp, self.add, paused=lambda: sink.is_paused, stop=stop)
+        except win_copy.Stopped as stopped:
+            if stopped.reason == "skip":
+                raise _SkipFile() from None
+            raise Cancelled() from None
+
+    def _copy_by_chunks(self, src: str, tmp: str, original) -> None:
+        """Leyendo y escribiendo por trozos: en Linux y macOS, y al comprobar la copia, que calcula su hash a la vez."""
+        with open(src, "rb") as fin, open(tmp, "wb") as fout:
+            while chunk := fin.read(CHUNK):
+                self.sink.check()
+                if self.state.skip_requested:
+                    raise _SkipFile()
+                fout.write(chunk)
+                if original is not None:
+                    original.update(chunk)
+                self.add(len(chunk))
+            if original is not None:
+                fout.flush()
+                os.fsync(fout.fileno())  # que esté en el disco, para releer lo que de verdad quedó escrito
 
 
 def _written_hash(path: str, sink: ProgressSink) -> bytes:
@@ -576,7 +718,7 @@ def restore_renamed(pairs: list[tuple[str, str]], result: OpResult) -> None:
 
 def transfer(sources: list[str], dest_dir: str, move: bool = False,
              policy: Collision = Collision.RENAME, sink: ProgressSink | None = None,
-             new_name: str | None = None, ask=None, verify: bool = False) -> OpResult:
+             new_name: str | None = None, ask=None, verify: bool = False, ask_protected=None) -> OpResult:
     """Copia o mueve. Un archivo se publica en el destino solo cuando está completo.
 
     `verify` relee cada copia y la compara con el original (BLAKE2b): si no son iguales, la copia se descarta y, al mover, el
@@ -584,6 +726,7 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False,
 
     `new_name` da otro nombre en el destino y exige un único origen.
     `ask(origen, destino)`, con Collision.ASK, se llama desde este hilo y devuelve un Answer, o None para cancelar.
+    `ask_protected(ruta)`, al mover, para borrar un original protegido contra borrado: ver `ProtectedFiles`.
     """
     if remote.is_remote(dest_dir) or any(remote.is_remote(src) for src in sources):
         from . import remote_ops
@@ -593,6 +736,7 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False,
     sink = sink or ProgressSink()
     result = OpResult()
     state = sink.transfer = TransferState()
+    sink.accepts_more = new_name is None  # se le pueden sumar más orígenes (otra copia con el mismo origen y destino)
     if move:
         # Se rechaza antes de medir: medir la raíz recorrería el disco entero, y todo lo montado en él, para nada.
         roots = [src for src in sources if is_filesystem_root(src)]
@@ -603,17 +747,68 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False,
             return result
     try:
         sizes = [tree_size(s, sink) for s in sources]
+        state.plan(sources, sink)
         total = sum(size for size, _count in sizes)
         state.total_bytes, state.total_items, state.ready = total, sum(count for _size, count in sizes), True
-        job = _Transfer(move, policy, sink, total, result, state, ask, verify)
-        for src in sources:
-            try:
-                job.run_source(src, dest_dir, new_name)
-            except OSError as exc:
-                result.errors.append((src, str(exc)))
+        job = _Transfer(move, policy, sink, total, result, state, ask, verify, ask_protected)
+        pending = list(sources)
+        while pending:
+            for src in pending:
+                try:
+                    job.run_source(src, dest_dir, new_name)
+                except OSError as exc:
+                    job._fail(src, str(exc))
+            job.absorb()
+            pending, job.later = job.later, []
+            if not pending and sink.accepts_more:
+                job.absorb(last=True)  # lo que llegue después de esto ya irá en otra copia
+                pending, job.later = job.later, []
     except Cancelled:
         result.cancelled = True
+    finally:
+        with sink._more_lock:
+            sink.accepts_more = False
     return result
+
+
+def is_protected(path: str) -> bool:
+    """Protegido contra borrado: en Windows, con el atributo de solo lectura. Borrarlo da «Acceso denegado»."""
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_READONLY", 0))
+
+
+class ProtectedFiles:
+    """Qué hacer con los archivos protegidos al borrar o al mover: `ask(ruta)` pregunta por cada uno y devuelve «unprotect»,
+    «unprotect_all», «skip», «skip_all» o None para cancelar. Lo de «todos» se recuerda para el resto de la operación.
+    Sin `ask`, se dejan sin borrar y se informa del error, como antes."""
+
+    def __init__(self, ask=None) -> None:
+        self.ask = ask
+        self.always: str | None = None  # «unprotect» o «skip», tras elegir «… todos»
+        self.skipped: list[str] = []
+
+    def unprotect(self, path: str) -> bool:
+        """Si se puede quitar la protección de `path`: pregunta, si hace falta, y la quita. False: se deja como está."""
+        if self.ask is None:
+            return False
+        answer = self.always or self.ask(path)
+        if answer is None:
+            raise Cancelled()
+        if answer.endswith("_all"):
+            answer = answer[:-4]
+            self.always = answer
+        if answer != "unprotect":
+            self.skipped.append(path)
+            return False
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        return True
+
+
+class _SkippedProtected(OSError):
+    """Se eligió no borrar algo protegido: no es un error, se cuenta como omitido."""
 
 
 def is_filesystem_root(path: str) -> bool:
@@ -621,8 +816,9 @@ def is_filesystem_root(path: str) -> bool:
     return os.path.dirname(absolute) == absolute
 
 
-def remove_tree(path: str) -> None:
-    """Borra sin pasar por la papelera. Un enlace se elimina sin tocar su destino."""
+def remove_tree(path: str, protected: ProtectedFiles | None = None) -> None:
+    """Borra sin pasar por la papelera. Un enlace se elimina sin tocar su destino.
+    `protected`: qué hacer con lo que está protegido contra borrado (solo lectura), dentro o fuera de una carpeta."""
     if is_filesystem_root(path):
         raise PermissionError(tr("No se puede eliminar la raíz de una unidad: {path}", path=path))
     if os.path.isjunction(path):
@@ -635,12 +831,40 @@ def remove_tree(path: str) -> None:
         except PermissionError:
             os.rmdir(path)  # enlace simbólico a carpeta en Windows
     elif os.path.isdir(path):
-        shutil.rmtree(path)
+        kept: list[str] = []
+
+        def blocked(function, failed: str, error: BaseException) -> None:
+            if isinstance(error, PermissionError) and protected is not None and protected.ask is not None and is_protected(failed):
+                if protected.unprotect(failed):
+                    function(failed)
+                else:
+                    kept.append(failed)
+                return
+            if isinstance(error, OSError) and any(_inside(item, failed) for item in kept):
+                return  # una carpeta que no se puede borrar porque se dejó dentro algo protegido
+            raise error
+
+        shutil.rmtree(path, onexc=blocked)
+        if kept:
+            raise _SkippedProtected(tr("Se dejaron sin borrar {count} elementos protegidos", count=len(kept)))
     else:
-        os.unlink(path)
+        try:
+            os.unlink(path)
+        except PermissionError:
+            if protected is None or protected.ask is None or not is_protected(path):
+                raise  # sin nadie a quien preguntar, el error de siempre
+            if not protected.unprotect(path):
+                raise _SkippedProtected(tr("Protegido: se dejó sin borrar")) from None
+            os.unlink(path)
 
 
-def delete_paths(paths: list[str], permanent: bool = False, trash=None, sink: ProgressSink | None = None) -> OpResult:
+def _inside(item: str, folder: str) -> bool:
+    item, folder = os.path.normcase(os.path.abspath(item)), os.path.normcase(os.path.abspath(folder))
+    return item.startswith(folder.rstrip("\\/") + os.sep)
+
+
+def delete_paths(paths: list[str], permanent: bool = False, trash=None, sink: ProgressSink | None = None,
+                 ask_protected=None) -> OpResult:
     """Borra rutas. Si la papelera falla informa del error; nunca borra en definitiva por su cuenta."""
     if any(remote.is_remote(path) for path in paths):
         if not permanent:
@@ -649,6 +873,7 @@ def delete_paths(paths: list[str], permanent: bool = False, trash=None, sink: Pr
         return remote_ops.delete_paths(paths, sink)
     sink = sink or ProgressSink()
     result = OpResult()
+    protected = ProtectedFiles(ask_protected)
     for index, path in enumerate(paths):
         if sink.is_cancelled:
             result.cancelled = True
@@ -662,11 +887,16 @@ def delete_paths(paths: list[str], permanent: bool = False, trash=None, sink: Pr
             continue
         try:
             if permanent:
-                remove_tree(path)
+                remove_tree(path, protected)
             elif trash is None or not trash(path):
                 result.errors.append((path, tr("No se pudo enviar a la papelera")))
                 continue
             result.done += 1
+        except Cancelled:
+            result.cancelled = True
+            break
+        except _SkippedProtected:
+            result.skipped += 1
         except OSError as exc:
             result.errors.append((path, str(exc)))
     return result

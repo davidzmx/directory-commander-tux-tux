@@ -44,6 +44,8 @@ from .connection_led import BLINK_MS, DIM_GREEN as LED_DIM_GREEN, GREEN as LED_G
 from .open_external import has_default_app, open_externally
 from .tab_bar import ADD_BUTTON_WIDTH, PaneTabBar, folders_in
 from .folder_tree import PATH_ROLE, FolderTree
+from .queue_dialog import QueueDialog
+from .protected_dialog import ProtectedDialog
 from .icons import app_icon, themed
 from .image_viewer import ImageViewer
 from .model import IMAGE_EXTENSIONS, folder_icon
@@ -1216,6 +1218,7 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _build_docks(self) -> None:
         self._dock_buttons: list[tuple[QToolButton, str]] = []
         self.tree = FolderTree(bool(self.config.get("show_hidden", False)))
+        self.tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
         self.tree.pathActivated.connect(self._tree_path_activated)
         self.tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.source, paths, target, move))
         self.tree.filesDroppedMenu.connect(lambda paths, target, move: self._files_dropped_menu(self.source, paths, target, move))
@@ -1294,6 +1297,9 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.preview.customize_controls = lambda: self.customize_bars(bar_buttons.PLAYER_CONTROLS)
         self.jobs = JobsPanel()
         self._collision_asker = GuiAsker(lambda src, dest: self._ask_collision(src, dest), self)
+        self._protected_asker = GuiAsker(lambda path: self._ask_protected(path), self)
+        # Lo cortado (Ctrl+X, aquí o en otro explorador) se ve con el icono atenuado hasta que se pega o se copia otra cosa.
+        clipboard.watch(self._cut_changed)
         self.jobs.aboutToStart.connect(self.release_media)
         self.jobs.jobFinished.connect(self._job_finished)
         self.jobs.progressChanged.connect(self._update_jobs_status)
@@ -1336,6 +1342,7 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _build_pane_tree(self, side: int) -> None:
         """El árbol propio de un lado, para los estilos de doble árbol. Actúa siempre sobre el panel de su lado."""
         tree = FolderTree(bool(self.config.get("show_hidden", False)))
+        tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
         # Busca su número cada vez: al cerrar otro panel puede cambiar.
         tree.pathActivated.connect(lambda path: self._pane_tree_activated(self.pane_trees.index(tree), path))
         tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.groups[self.pane_trees.index(tree)].current, paths, target, move))
@@ -1861,6 +1868,8 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set OPENVIDEOS=system": lambda: self.config.get("open_videos", "viewer") == "system",
             "Set OPENIMAGES=Toggle": lambda: self.config.get("open_images", "viewer") == "viewer",
             "Set OPENAUDIO=Toggle": lambda: self.config.get("open_audio", "viewer") == "viewer",
+            "Set OPENAUDIO=viewer": lambda: self.config.get("open_audio", "viewer") == "viewer",
+            "Set OPENAUDIO=system": lambda: self.config.get("open_audio", "viewer") == "system",
             "Set OPENIMAGES=viewer": lambda: self.config.get("open_images", "viewer") == "viewer",
             "Set OPENIMAGES=system": lambda: self.config.get("open_images", "viewer") == "system",
             "Set GRIDLINESH=Toggle": lambda: self.source.grid_lines,
@@ -2211,7 +2220,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         if COMPARE_COMMAND in lines:
             self._compare_bar_actions.append(action)
             action.setEnabled(self.compare_pair() is not None)
-        from ..core.config import NOTES_COMMAND, OPEN_IMAGES_COMMAND, OPEN_VIDEOS_COMMAND
+        from ..core.config import NOTES_COMMAND, OPEN_AUDIO_COMMAND, OPEN_IMAGES_COMMAND, OPEN_VIDEOS_COMMAND
         if any(line in (NOTES_COMMAND, "Notes") for line in lines):
             self._notes_action = action
         if OPEN_VIDEOS_COMMAND in lines:
@@ -2220,6 +2229,9 @@ class MainWindow(ExtraCommands, QMainWindow):
         elif OPEN_IMAGES_COMMAND in lines:
             action.setCheckable(True)
             self._open_media_actions.append((action, "open_images"))
+        elif OPEN_AUDIO_COMMAND in lines:
+            action.setCheckable(True)
+            self._open_media_actions.append((action, "open_audio"))
         elif lines and lines[0] in self._menu_states():
             action.setCheckable(True)
             self._checked_menu_actions.append((action, lines[0]))
@@ -2287,6 +2299,12 @@ class MainWindow(ExtraCommands, QMainWindow):
                     action.setIcon(themed("openvideos" if is_viewer else "openvideossystem"))
                     tip = tr("Abrir vídeos: Visualizador interno (clic para usar la aplicación del sistema)") if is_viewer else tr("Abrir vídeos: Aplicación del sistema (clic para usar el visualizador interno)")
                     action.setToolTip(tip)
+                    action.setChecked(is_viewer)
+                elif kind == "open_audio":
+                    is_viewer = self.config.get("open_audio", "viewer") == "viewer"
+                    action.setIcon(themed("openaudio" if is_viewer else "openaudiosystem"))
+                    action.setToolTip(tr("Abrir audio: Editor interno (clic para usar la aplicación del sistema)") if is_viewer
+                                      else tr("Abrir audio: Aplicación del sistema (clic para usar el editor interno)"))
                     action.setChecked(is_viewer)
                 elif kind == "open_images":
                     is_viewer = (i_mode == "viewer")
@@ -2443,6 +2461,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.set_column_widths(self.config.get("detail_columns"))
         view.columnsResized.connect(self._remember_columns)
         view.set_level_colors(bool(self.config.get("tree_level_colors", True)))
+        view.set_name_elide(self.config.get("name_elide", "middle"))
         view.model.remote_previews = sftp.previews(self.config)
         style = self._style_named(self.config.get("style", ""))
         view.set_view_mode(style.get("view", "list") if style else "list")
@@ -3255,11 +3274,48 @@ class MainWindow(ExtraCommands, QMainWindow):
             if result.placed and not remote.is_remote(target) and not any(remote.is_remote(path) for path in paths):
                 self._push_undo({"kind": "transfer", "move": move, "placed": list(result.placed), "renamed": list(result.renamed)})
 
-        self.jobs.start(tr("{verb} {count} elementos", verb=verb, count=len(paths)),
+        paths = list(paths)  # la lista que copiará: si otra copia igual se suma a esta mientras espera, crece aquí
+        retitle = lambda count: tr("{verb} {count} elementos", verb=verb, count=count)
+        title = retitle(len(paths))
+        local = not remote.is_remote(target) and not any(remote.is_remote(path) for path in paths)
+        # Mismo origen, mismo destino y misma acción que una copia en marcha o en cola: se suma a ella, no se abre otra.
+        key = (move, verify, os.path.normcase(os.path.dirname(os.path.normpath(paths[0]))), os.path.normcase(os.path.normpath(target))) \
+            if local and new_name is None and paths else None
+        if key is not None and self.jobs.merge_transfer(key, paths, retitle):
+            self.statusBar().showMessage(tr("Añadido a la operación que ya va de la misma carpeta a la misma carpeta"), 4000)
+            return
+        self.jobs.queue_mode = self.config.get("queue_mode", "windows")
+        queued = self.jobs.transfer_busy()
+        if queued and not self.jobs.quiet_queue and self.config.get("queue_notice", True):
+            # Ya hay otra en marcha: esta espera su turno, salvo que se pida empezarla ya.
+            dialog = QueueDialog(title, self)
+            dialog.exec()
+            dialog.deleteLater()
+            if dialog.answer is None:
+                return
+            if dialog.never.isChecked():
+                self.config["queue_notice"] = False
+            if dialog.quiet_queue.isChecked():
+                self.jobs.quiet_queue = True
+            queued = dialog.answer == "queue"
+        self.jobs.start(title,
                         lambda sink: fsops.transfer(paths, target, move, Collision.ASK, sink, new_name,
-                                                    lambda src, dest: self._collision_asker(sink, src, dest), verify), remember,
-                        (tr("Moviendo") if move else tr("Copiando"), os.path.dirname(paths[0]), target))
+                                                    lambda src, dest: self._collision_asker(sink, src, dest), verify,
+                                                    lambda path: self._protected_asker(sink, path)), remember,
+                        (tr("Moviendo") if move else tr("Copiando"), os.path.dirname(paths[0]), target), queued=queued,
+                        key=key, sources=paths if key is not None else None)
         self.statusBar().showMessage(tr("Operación en curso…"), 3000)
+
+    def _cut_changed(self) -> None:
+        for view in self.all_views() if getattr(self, "groups", None) else ():  # al arrancar aún no hay paneles
+            view.model.repaint_icons()
+
+    def _ask_protected(self, path: str) -> str | None:
+        """Un archivo protegido contra borrado (solo lectura): desprotegerlo, dejarlo, o cancelar."""
+        dialog = ProtectedDialog(path, self)
+        dialog.exec()
+        dialog.deleteLater()
+        return dialog.answer
 
     def _ask_collision(self, src: str, dest: str) -> Answer | None:
         """Se pregunta cuando la copia llega a ese archivo, también dentro de una carpeta que se combina."""
@@ -3383,7 +3439,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         if must_ask and not (self._confirm(question, permanent, parent=parent) if parent is not None else self._confirm(question, permanent)):
             return False
         self.jobs.start(tr("Eliminar") if permanent else tr("Enviar a la papelera"),
-                        lambda sink: fsops.delete_paths(paths, permanent, move_to_trash, sink), done)
+                        lambda sink: fsops.delete_paths(paths, permanent, move_to_trash, sink,
+                                                        lambda path: self._protected_asker(sink, path)), done)
         return True
 
     def _confirm(self, question: str, dangerous: bool = False, parent: QWidget | None = None) -> bool:
@@ -3630,6 +3687,14 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _apply_level_colors(self) -> None:
         for view in self.all_views():
             view.set_level_colors(bool(self.config.get("tree_level_colors", True)))
+            view.set_name_elide(self.config.get("name_elide", "middle"))
+        self._apply_drive_sizes()
+
+    def _apply_drive_sizes(self) -> None:
+        shown = self.config.get("tree_drive_size") is True
+        for tree in [getattr(self, "tree", None), *getattr(self, "pane_trees", [])]:
+            if tree is not None:
+                tree.set_show_drive_size(shown)
 
     def folder_tab_settings(self) -> dict:
         return tab_settings.normalize(self.config.get("folder_tabs"))

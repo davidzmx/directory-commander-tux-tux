@@ -80,6 +80,7 @@ def window(app, tmp_path, tree, monkeypatch):
     for style in cfg["styles"]:  # la mayoría de las pruebas usan la tabla de detalles; las de lista la piden
         if style["view"] == "list":
             style["view"] = "details"
+    cfg["queue_notice"] = False  # una copia tras otra: sin el aviso de cola, que esperaría un clic
     win = MainWindow(cfg, [str(left), str(right)])
     monkeypatch.setattr(win, "_confirm", lambda *a, **k: True)
     monkeypatch.setattr(win, "_job_error_dialog", lambda *a, **k: None)
@@ -7082,6 +7083,39 @@ def test_progress_window_shows_everything(app):
     dialog.job_finished()
 
 
+def test_progress_bars_say_the_percentage(app):
+    sink = fake_sink(total_bytes=1000, total_items=3, bytes_done=400, current_name="a", current_size=200, current_done=150)
+    dialog = stopped_dialog(sink)
+    dialog.tick(100.0)
+    assert dialog.total_bar.text() == "40%"
+    assert dialog.current_bar.text() == "75%"
+    dialog.job_finished()
+
+
+def test_progress_goes_to_the_taskbar_and_adds_up_every_copy(app, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+    from directory_commander_tux_tux.ui import taskbar
+    shown = {}
+    monkeypatch.setattr(taskbar, "set_progress", lambda window, done, total, kind=taskbar.NORMAL: shown.__setitem__(window, (done, total, kind)))
+    monkeypatch.setattr(taskbar, "clear_progress", lambda window: shown.__setitem__(window, None))
+    main = QWidget()
+    first = TransferDialog("Copiando", "a", "b", fake_sink(total_bytes=1000, total_items=2, bytes_done=400), main)
+    second = TransferDialog("Moviendo", "c", "d", fake_sink(total_bytes=3000, total_items=2, bytes_done=600), main)
+    for dialog in (first, second):
+        dialog._tick_timer.stop()
+        dialog.tick(100.0)
+    assert shown[first] == (400, 1000, taskbar.NORMAL)  # en el botón de cada ventana, la suya
+    assert shown[main] == (1000, 4000, taskbar.NORMAL)  # en el de la principal, todas juntas
+    second.sink.pause()
+    first.sink.pause()
+    first.tick(101.0)
+    assert shown[main][2] == taskbar.PAUSED  # todas en pausa: en amarillo
+    first.job_finished()
+    assert shown[first] is None and shown[main] == (600, 3000, taskbar.PAUSED)  # queda la otra
+    second.job_finished()
+    assert shown[main] is None  # sin copias, el icono vuelve a estar limpio
+
+
 def test_progress_window_with_one_item_does_not_repeat_its_size(app):
     sink = fake_sink(total_bytes=1000, total_items=1, bytes_done=400, current_name="a", current_size=1000, current_done=400)
     dialog = stopped_dialog(sink, "Copiando", "a", "b")
@@ -7224,7 +7258,7 @@ def test_window_of_real_copy_is_told_every_path(window, tree, monkeypatch):
     left, right = tree
     captured = []
     real_start = window.jobs.start
-    monkeypatch.setattr(window.jobs, "start", lambda title, fn, on_done=None, transfer=None: (captured.append(transfer), real_start(title, fn, on_done, transfer)))
+    monkeypatch.setattr(window.jobs, "start", lambda title, fn, on_done=None, transfer=None, queued=False, **more: (captured.append(transfer), real_start(title, fn, on_done, transfer, queued, **more)))
     window.start_transfer([str(left / "a.txt")], str(right), True)
     assert wait_until(lambda: window.jobs.running == 0)
     assert captured == [("Moviendo", str(left), str(right))]

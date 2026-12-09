@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QFileIconProvider, QFrame, QHeaderView, QStyle, Q
                                QTreeWidgetItemIterator)
 
 from ..core import devices as storage, favorites as favorites_tree, remote
-from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, format_percent, format_size, has_computer_view, is_results, list_dir
+from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, compact_size, format_percent, format_size, has_computer_view, is_results, list_dir
 from ..core.platform_utils import home_dir
 from . import theme
 from . import drive_watch
@@ -30,6 +30,8 @@ LOADED_ROLE = Qt.ItemDataRole.UserRole + 1
 DEVICE_ROLE = Qt.ItemDataRole.UserRole + 2  # el dispositivo (/dev/…) de un elemento de «Dispositivos»
 ICON_KEY_ROLE = Qt.ItemDataRole.UserRole + 4  # de qué es el icono que lleva: no se vuelve a poner si no cambia
 USAGE_ROLE = Qt.ItemDataRole.UserRole + 3  # la parte ocupada de un dispositivo montado, de 0 a 1
+DRIVE_NAME_ROLE = Qt.ItemDataRole.UserRole + 6  # el nombre de una unidad sin su tamaño, para añadírselo o quitárselo
+DRIVE_TOTAL_ROLE = Qt.ItemDataRole.UserRole + 7
 DRIVE_ROLE = Qt.ItemDataRole.UserRole + 5  # de una unidad de Windows: (sistema de archivos, tipo), para rehacer su descripción
 USAGE_BAR_HEIGHT = 4
 DISK_FULL = 0.9
@@ -133,7 +135,13 @@ class _TreeDelegate(QStyledItemDelegate):
             painter.restore()
             colors = theme.current()
             text_left = self._text_rect(raised, index)[0].left()
-            bar = QRect(text_left, option.rect.bottom() - USAGE_BAR_HEIGHT - 1, max(0, option.rect.right() - text_left - 6), USAGE_BAR_HEIGHT)
+            # Hasta el borde visible del árbol, no el de la columna: la columna crece con las carpetas más hondas, y la barra
+            # se alargaría con ella hasta obligar a desplazarse a un lado para verla entera.
+            right = option.rect.right()
+            view = option.widget
+            if view is not None and hasattr(view, "viewport"):
+                right = min(right, view.viewport().width() - 1)
+            bar = QRect(text_left, option.rect.bottom() - USAGE_BAR_HEIGHT - 1, max(0, right - text_left - 6), USAGE_BAR_HEIGHT)
             painter.fillRect(bar, QColor(colors.border))
             painter.fillRect(bar.left(), bar.top(), int(bar.width() * usage), bar.height(),
                              QColor(colors.meter_low if usage >= DISK_FULL else colors.meter_ok))
@@ -203,6 +211,7 @@ class FolderTree(QTreeWidget):
     def __init__(self, show_hidden: bool = False, parent=None) -> None:
         super().__init__(parent)
         self.show_hidden = show_hidden
+        self.show_drive_size = False  # el tamaño de cada unidad detrás de su letra: «(C:) (3.64TB)»
         self._disposed = False
         self._calls: set = set()
         self._waiting: dict[int, list] = {}
@@ -377,11 +386,33 @@ class FolderTree(QTreeWidget):
             if space[key] is not None:
                 self._show_drive_usage(child, *space[key])
 
-    @staticmethod
-    def _show_drive_usage(item: QTreeWidgetItem, total: int | None, free: int | None) -> None:
+    def _show_drive_usage(self, item: QTreeWidgetItem, total: int | None, free: int | None) -> None:
         filesystem, kind = item.data(0, DRIVE_ROLE) or ("", "")
+        name = item.data(0, DRIVE_NAME_ROLE) or item.text(0)
         _update(item, USAGE_ROLE, round((total - free) / total, 3) if total and free is not None else None)
-        _update(item, Qt.ItemDataRole.ToolTipRole, drive_tooltip(item.text(0), item.data(0, PATH_ROLE), filesystem, kind, total, free))
+        _update(item, Qt.ItemDataRole.ToolTipRole, drive_tooltip(name, item.data(0, PATH_ROLE), filesystem, kind, total, free))
+        if total:
+            _update(item, DRIVE_TOTAL_ROLE, total)
+        self._label_drive(item)
+
+    def _label_drive(self, item: QTreeWidgetItem) -> None:
+        """«Disco local (C:)», o con su tamaño detrás si así se eligió: «Disco local (C:) (3.64TB)»."""
+        name = item.data(0, DRIVE_NAME_ROLE)
+        if not name:
+            return
+        total = item.data(0, DRIVE_TOTAL_ROLE)
+        text = f"{name} ({compact_size(total)})" if self.show_drive_size and total else name
+        if item.text(0) != text:
+            item.setText(0, text)
+
+    def set_show_drive_size(self, shown: bool) -> None:
+        if shown == self.show_drive_size:
+            return
+        self.show_drive_size = shown
+        root = getattr(self, "root_item", None)
+        if root is not None:
+            for row in range(root.childCount()):
+                self._label_drive(root.child(row))
 
     def set_show_hidden(self, show_hidden: bool) -> None:
         if show_hidden == self.show_hidden:
@@ -453,6 +484,7 @@ class FolderTree(QTreeWidget):
             if is_drive and details:
                 filesystem, kind, total, free = details[0]
                 child.setData(0, DRIVE_ROLE, (filesystem, kind))
+                child.setData(0, DRIVE_NAME_ROLE, label)
                 self._show_drive_usage(child, total, free)
             if not child.data(0, LOADED_ROLE) or child.childCount() == 0:
                 self._set_indicator(child, has_children)

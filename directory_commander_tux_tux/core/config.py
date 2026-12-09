@@ -11,7 +11,7 @@ from . import favorites
 from .i18n import AUTO, LANGUAGE_FOLDER, N_, tr
 from .pane_colors import DEFAULT_SCHEME, adopt_old_colors
 
-CONFIG_VERSION = 26
+CONFIG_VERSION = 27
 PORTABLE_MARKER = "portable.txt"
 VISIT_POINTS = 3
 
@@ -73,6 +73,7 @@ FRAMES_TOGGLE_COMMAND = "Set PANEFRAMES=Toggle"
 GENERATION_MARKS_COMMAND = "Set GENERATIONMARKS=Toggle"
 OPEN_VIDEOS_COMMAND = "Set OPENVIDEOS=Toggle"
 OPEN_IMAGES_COMMAND = "Set OPENIMAGES=Toggle"
+OPEN_AUDIO_COMMAND = "Set OPENAUDIO=Toggle"
 VIDEO_ORIENTATION_BUTTONS = ("rotate_left", "rotate_right", "flip_h", "flip_v")
 DISK_USAGE_COMMAND = "DiskUsage"
 OLD_SIZES_COMMAND = "GetSizes"
@@ -127,6 +128,10 @@ DEFAULT_TOOLBAR = [
     _btn(N_("Deshacer"), "undo", "Undo", N_("Deshacer la última operación (Ctrl+Z)")),
     _sep(),
     _btn(N_("Marcas de IA"), "aimarks", GENERATION_MARKS_COMMAND, N_("Mostrar u ocultar las marcas de prompt y workflow de las imágenes y vídeos generados con IA")),
+    _btn(N_("Abrir audio"), "openaudio", OPEN_AUDIO_COMMAND, N_("Cambiar entre abrir el audio con el editor interno o con la aplicación del sistema"), [
+        _item(N_("Abrir el audio con el editor interno"), "openaudio", "Set OPENAUDIO=viewer"),
+        _item(N_("Abrir el audio con la aplicación del sistema"), "openaudiosystem", "Set OPENAUDIO=system"),
+    ]),
     _btn(N_("Abrir vídeos"), "openvideos", OPEN_VIDEOS_COMMAND, N_("Cambiar entre abrir vídeos con el visor interno o con la aplicación del sistema"), [
         _item(N_("Abrir vídeos con el visor interno"), "openvideos", "Set OPENVIDEOS=viewer"),
         _item(N_("Abrir vídeos con la aplicación del sistema"), "openvideossystem", "Set OPENVIDEOS=system"),
@@ -245,6 +250,12 @@ DEFAULTS: dict = {
     "open_json": "viewer",  # viewer: el visor de JSON del programa; system: la aplicación predeterminada
     "open_markdown": "editor",  # editor: el de doble vista del programa; system: la aplicación predeterminada
     "tree_level_colors": True,
+    "tree_drive_size": False,  # en el árbol, el tamaño de cada unidad detrás de su letra: «Disco local (C:) (3.64TB)»
+    "queue_notice": True,  # avisar al poner en cola una copia porque ya hay otra en marcha
+    # Lo que espera en la cola: windows, cada copia en su ventana, que empieza al terminar la anterior; tabs, en la pestaña
+    # «Cola» de la ventana que está copiando, que sigue con ella.
+    "queue_mode": "windows",
+    "name_elide": "middle",  # un nombre que no cabe: middle, recortado por la mitad (se ve la extensión); end, con «…» al final
     "shell_menu_items": True,
     "context_menus": {},
     "folder_tabs": {},
@@ -500,6 +511,15 @@ def _add_open_media_buttons(stored: dict) -> None:
             insert_at += 1
 
 
+def _add_open_audio_button(stored: dict) -> None:
+    """Justo antes del botón de abrir vídeos (o al final, si no está): el de abrir el audio con el editor interno o no."""
+    toolbar = stored.get("toolbar")
+    if not isinstance(toolbar, list) or any(_runs(item, OPEN_AUDIO_COMMAND) for item in toolbar):
+        return
+    videos = next((pos for pos, item in enumerate(toolbar) if _runs(item, OPEN_VIDEOS_COMMAND)), len(toolbar))
+    toolbar.insert(videos, next(json.loads(json.dumps(item)) for item in DEFAULT_TOOLBAR if _runs(item, OPEN_AUDIO_COMMAND)))
+
+
 def _add_verified_copy(stored: dict) -> None:
     """En el menú del botón Copiar, detrás de «Duplicar aquí»: copiar comprobando la copia."""
     toolbar = stored.get("toolbar")
@@ -693,6 +713,8 @@ class Config:
             _add_single_click_button(stored)
         if version < 26:
             _move_single_click_button(stored)
+        if version < 27:
+            _add_open_audio_button(stored)
         if version < 17:
             stored.pop("find_window_geometry", None)  # era de otra forma de colocar el panel, con otras medidas
         if version < 15:

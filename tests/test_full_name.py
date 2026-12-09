@@ -56,9 +56,36 @@ def test_in_list_mode_too_and_the_overflow_is_repainted(window, tree, monkeypatc
     box = view.thumbs.full_name_box(index)
     cell = view.thumbs.visualRect(index)
     assert box is not None and box.right() > cell.right()
-    assert any(args and isinstance(args[0], QRect) and args[0].right() >= view.thumbs.viewport().width() - 1 for args in updated)  # hasta el borde
+    # Hasta el borde (o la lista entera): al quitar la selección tiene que volver a verse lo que tapaba.
+    assert any(not args or (isinstance(args[0], QRect) and args[0].right() >= view.thumbs.viewport().width() - 1) for args in updated)
     short = next(r for r in range(model.rowCount()) if model.entry(r) and model.entry(r).name == "a.txt")
     assert view.thumbs.full_name_box(model.index(short, 0)) is None
+
+
+def test_in_list_mode_several_selected_names_stay_cut(window, tree, monkeypatch):
+    from directory_commander_tux_tux.ui import file_view
+    left, _right = tree
+    other = LONG.replace("norte", "sur__")
+    for name in (LONG, other):
+        (left / name).write_text("x", encoding="utf-8")
+    view = window.source
+    view.set_view_mode("list")
+    view.thumbs.name_limit = 12
+    window.run_command("Go REFRESH")
+    model = view.model
+    assert wait_until(lambda: sum(1 for r in range(model.rowCount()) if model.entry(r) and model.entry(r).name in (LONG, other)) == 2)
+    view.thumbs.finish_layout()
+    painted = []
+    monkeypatch.setattr(file_view, "paint_full_name", lambda painter, widget, box, name: painted.append(name))
+    rows = [r for r in range(model.rowCount()) if model.entry(r) and model.entry(r).name in (LONG, other)]
+    selection = view.thumbs.selectionModel()
+    selection.select(model.index(rows[0], 0), QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    view.thumbs.viewport().grab()
+    assert painted == [model.entry(rows[0]).display_name]  # uno solo: entero, como en otros exploradores
+    painted.clear()
+    selection.select(model.index(rows[1], 0), QItemSelectionModel.SelectionFlag.Select)
+    view.thumbs.viewport().grab()
+    assert painted == []  # varios: cortados, sin montarse unos sobre otros
 
 
 def test_the_list_uses_the_name_width_chosen_in_details(window, tree, monkeypatch):

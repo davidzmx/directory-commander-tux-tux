@@ -38,6 +38,7 @@ _SHAPES = {
     "openvideos": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M10 8.5v7l6-3.5z" fill="{a}"/>',
     "openaudio": '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5" fill="{a}"/>',
     "effects": '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2" fill="{a}"/><circle cx="9" cy="12" r="2" fill="{a}"/><circle cx="17" cy="18" r="2" fill="{a}"/>',
+    "openaudiosystem": '<path d="M7 18V8l8-1.6v9.6"/><circle cx="4.8" cy="18" r="2.2"/><circle cx="12.8" cy="16" r="2.2"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
     "openvideossystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M9 9.5v5l4.5-2.5z"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
     "openimages": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700" fill="{a}" stroke="none"/><path d="M4 18l6-5 3 3 3-3 4 4"/>',
     "openimagessystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700"/><path d="M4 18l5-4 2.5 2.5 2.5-2.5 3 4"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',

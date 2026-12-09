@@ -62,6 +62,14 @@ class JobsPanel(QWidget):
         self.pool.setMaxThreadCount(2)
         self.running = 0
         self._calls: set = set()
+        # Copias y movimientos: el que llega mientras otro está en marcha espera su turno aquí, como en otros exploradores.
+        self.transfer_windows: list[TransferDialog] = []
+        self.waiting: list[dict] = []
+        self.quiet_queue = False  # «no mostrar confirmación de nuevo para esta cola»: hasta que la cola se vacíe
+        # Cómo se ve lo que espera: "windows", cada una en su ventana, que no empieza hasta que termine la anterior; "tabs", en
+        # la pestaña «Cola» de la ventana que está copiando, que sigue con ella al terminar. Lo dice Preferencias.
+        self.queue_mode = "windows"
+        self._merging: list[dict] = []  # copias en marcha a las que se pueden sumar más archivos: clave, orígenes, sink
         self._progress: dict = {}  # fila: (título, hecho, total)
         self.empty = QLabel(tr("No hay operaciones en curso"))
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -78,9 +86,54 @@ class JobsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(scroll)
 
-    def start(self, title: str, fn, on_done=None, transfer: tuple[str, str, str] | None = None) -> None:
+    def transfer_busy(self) -> bool:
+        """Si hay una copia o un movimiento en marcha (o esperando): lo que llegue ahora iría a la cola."""
+        return bool(self.transfer_windows or self.waiting)
+
+    def merge_transfer(self, key, paths: list[str], retitle=None) -> bool:
+        """Suma `paths` a una copia o movimiento con la misma `key` (acción, origen y destino) que ya esté en marcha o en
+        cola, en lugar de empezar otra. False si no hay ninguna que los admita. `retitle(n)`: el título con n elementos."""
+        for job in self._merging:
+            if job["key"] == key:
+                fresh = self._unknown(job["sources"], paths)
+                if not fresh or job["sink"].add_sources(fresh):
+                    job["sources"].extend(fresh)
+                    return True
+        for job in self.waiting:
+            if job.get("key") == key:
+                job["sources"].extend(self._unknown(job["sources"], paths))  # la misma lista que copiará al empezar
+                if retitle is not None:
+                    job["title"] = retitle(len(job["sources"]))
+                    job["row"].label.setText(tr("En cola: {title}", title=job["title"]))
+                self._show_queue()
+                return True
+        return False
+
+    @staticmethod
+    def _unknown(known: list[str], paths: list[str]) -> list[str]:
+        seen = {os.path.normcase(os.path.abspath(path)) for path in known}
+        return [path for path in paths if os.path.normcase(os.path.abspath(path)) not in seen]
+
+    def start(self, title: str, fn, on_done=None, transfer: tuple[str, str, str] | None = None, queued: bool = False,
+              window: TransferDialog | None = None, key=None, sources: list[str] | None = None) -> None:
         """`fn(sink)` debe devolver un OpResult. Una excepción se convierte en error visible.
-        `transfer` (acción, de, a) muestra la ventana de progreso de copiar o mover."""
+        `transfer` (acción, de, a) muestra la ventana de progreso de copiar o mover. Con `queued`, si ya hay otra copia o
+        movimiento en marcha, espera a que terminen las de antes.
+        `key` y `sources` (la lista que copia `fn`): otra copia con la misma clave se suma a esta (`merge_transfer`)."""
+        if queued and transfer is not None and self.transfer_busy():
+            row = JobRow(tr("En cola: {title}", title=title))
+            self.inner.insertWidget(0, row)
+            self.empty.hide()
+            job = {"title": title, "fn": fn, "on_done": on_done, "transfer": transfer, "row": row, "key": key,
+                   "sources": sources if sources is not None else [], "window": None}
+            row.cancel.clicked.connect(lambda: self._drop_waiting(job))
+            if self.queue_mode == "windows":
+                # Su propia ventana, desde ya, esperando su turno.
+                job["window"] = TransferDialog(*transfer, fsops.ProgressSink(), self.window(), waiting=True)
+                job["window"].cancelRequested.connect(lambda: self._drop_waiting(job))
+            self.waiting.append(job)
+            self._show_queue()
+            return
         self.aboutToStart.emit()
         row = JobRow(title)
         self.inner.insertWidget(0, row)
@@ -90,9 +143,19 @@ class JobsPanel(QWidget):
         self.progressChanged.emit()
 
         def finish(result: OpResult) -> None:
+            following = None  # la siguiente de la cola: en esta misma ventana, o en la suya si ya la tiene
+            if merging is not None and merging in self._merging:
+                self._merging.remove(merging)
             if window is not None:
                 result.unattended = window.unattended.isChecked()
-                window.job_finished()
+                if window in self.transfer_windows:
+                    self.transfer_windows.remove(window)
+                if self.waiting and not self.transfer_windows:
+                    following = self.waiting.pop(0)
+                if following is None or following["window"] is not None:
+                    # Con la lista de archivos a la vista, o si algo falló, la ventana se queda para ver cómo fue cada uno.
+                    failed = bool(result.errors)
+                    window.job_finished(keep_open=window.list_shown() or (failed and not result.unattended), failed=failed)
             self.running -= 1
             self._progress.pop(row, None)
             self.progressChanged.emit()
@@ -103,6 +166,13 @@ class JobsPanel(QWidget):
             if on_done:
                 on_done(result)
             self.jobFinished.emit(title, result)
+            if following is not None:
+                self.inner.removeWidget(following["row"])
+                following["row"].deleteLater()
+                self.start(following["title"], following["fn"], following["on_done"], following["transfer"],
+                           window=following["window"] or window, key=following["key"], sources=following["sources"])
+            elif window is not None and not self.waiting:
+                self.quiet_queue = False  # la cola se ha vaciado: la próxima vuelve a avisar
 
         def failed(exc: BaseException) -> None:
             if isinstance(exc, fsops.Cancelled):
@@ -119,13 +189,45 @@ class JobsPanel(QWidget):
             self._progress[row] = (title, done, total)
             self.progressChanged.emit()
 
+        reused = window
         window = None
         call = run_bg(fn, finish, failed, progress, self.pool)
         self._calls.add(call)
+        merging = None
+        if key is not None and sources is not None:
+            # Una copia de la lista: la que usa la copia ya no debe cambiar mientras la recorre; lo nuevo va por el sink.
+            merging = {"key": key, "sources": list(sources), "sink": call.sink}
+            self._merging.append(merging)
         row.cancel.clicked.connect(lambda: (call.cancel(), row.cancel.setEnabled(False)))
         if transfer is not None:
-            window = TransferDialog(*transfer, call.sink, self.window())
+            if reused is not None:
+                window = reused
+                window.continue_with(*transfer, call.sink)
+                try:
+                    window.cancelRequested.disconnect()  # el botón cancela ahora esta, no la anterior
+                except (RuntimeError, TypeError):
+                    pass
+            else:
+                window = TransferDialog(*transfer, call.sink, self.window())
             window.cancelRequested.connect(call.cancel)
+            self.transfer_windows.append(window)
+            self._show_queue()
+
+    def _drop_waiting(self, job: dict) -> None:
+        if job in self.waiting:
+            self.waiting.remove(job)
+            self.inner.removeWidget(job["row"])
+            job["row"].deleteLater()
+            if job["window"] is not None:
+                job["window"].job_finished()
+            self.empty.setVisible(self.running == 0 and not self.waiting)
+            self._show_queue()
+
+    def _show_queue(self) -> None:
+        """La cola se ve en la ventana de la primera copia en marcha, la que seguirá con ella."""
+        tabbed = [(job["title"], job["transfer"][1], job["transfer"][2]) for job in self.waiting if job["window"] is None]
+        for position, window in enumerate(self.transfer_windows):
+            window.set_waiting(tabbed if position == 0 else [])
 
     def summary(self) -> str:
         """Lo que hay en curso, en una línea: «Copiar 3 elementos: 45 %», o cuántas y su avance conjunto."""

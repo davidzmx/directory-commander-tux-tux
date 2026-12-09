@@ -13,7 +13,7 @@ from ..core import ai_metadata, archive, file_metadata, fsops, git_tools, media_
 from ..core.drives import DRIVE_GROUPS
 from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_results, list_dir, matches_content_type, matches_filter,
                             sort_entries)
-from . import pdf_render, theme
+from . import clipboard, pdf_render, theme
 from .background import run_bg
 from .drag_drop import path_url
 from ..core.i18n import tr
@@ -187,6 +187,10 @@ def icon_for(entry: Entry) -> QIcon:
         icon = _icons.icon(QFileInfo(entry.path))
     else:  # miembro de un comprimido
         icon = _file_icon
+    if icon is not _file_icon and not has_visible_pixels(icon):
+        # Windows a veces no da el icono (ocupado, por ejemplo, mientras se copia): no se guarda, o todos los archivos con esa
+        # extensión se verían sin icono hasta cerrar el programa. Mientras, el genérico; la próxima vez se vuelve a pedir.
+        return _file_icon
 
     if ext:
         if ext not in OWN_ICON_EXTENSIONS:  # estos tienen icono propio
@@ -197,6 +201,46 @@ def icon_for(entry: Entry) -> QIcon:
             _path_icon_cache.popitem(last=False)
 
     return icon
+
+
+_dimmed: OrderedDict = OrderedDict()
+DIMMED_OPACITY = 0.45
+
+
+def dimmed(icon):
+    """El mismo icono, medio transparente: lo cortado que aún no se ha pegado."""
+    if not isinstance(icon, QIcon) or icon.isNull():
+        return icon
+    key = icon.cacheKey()
+    cached = _dimmed.get(key)
+    if cached is not None:
+        _dimmed.move_to_end(key)
+        return cached
+    faded = QIcon()
+    for size in icon.availableSizes() or [QSize(16, 16), QSize(32, 32), QSize(48, 48)]:
+        source = icon.pixmap(size)
+        canvas = QPixmap(source.size())
+        canvas.setDevicePixelRatio(source.devicePixelRatio())
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        painter.setOpacity(DIMMED_OPACITY)
+        painter.drawPixmap(0, 0, source)
+        painter.end()
+        faded.addPixmap(canvas)
+    _dimmed[key] = faded
+    while len(_dimmed) > 4000:
+        _dimmed.popitem(last=False)
+    return faded
+
+
+def has_visible_pixels(icon: QIcon) -> bool:
+    """Si el icono se ve: uno nulo, o uno con todos sus píxeles transparentes, es como no tenerlo."""
+    if icon is None or icon.isNull():
+        return False
+    image = icon.pixmap(QSize(16, 16)).toImage()
+    if image.isNull():
+        return False
+    return any(image.pixelColor(x, y).alpha() > 0 for y in range(0, image.height(), 2) for x in range(0, image.width(), 2))
 
 
 def has_own_icon(entry: Entry) -> bool:
@@ -648,13 +692,9 @@ class FileModel(QAbstractTableModel):
         if role == GitRole and column == "name":
             return self.git_state(entry)
         if role == Qt.ItemDataRole.DecorationRole and column == "name":
-            if self.show_thumbnails:
-                thumb = self._thumbnail(entry)
-                if thumb is not None:
-                    return thumb
-            if windows_shell.AVAILABLE and has_own_icon(entry):
-                return self._own_icon(entry)
-            return icon_for(entry)
+            icon = self._decoration(entry)
+            # Cortado (Ctrl+X): el icono atenuado, como en otros exploradores, hasta que se pega o se copia otra cosa.
+            return dimmed(icon) if icon is not None and clipboard.is_cut(entry.path) else icon
         if role == Qt.ItemDataRole.ForegroundRole:
             if entry.hidden or (column == "name" and (self.git_state(entry) or ("",))[0] == "!"):  # lo que git ignora, más tenue
                 return QColor(theme.current().dim)
@@ -736,6 +776,18 @@ class FileModel(QAbstractTableModel):
         return mime
 
     # --- miniaturas ---
+    def _decoration(self, entry: Entry):
+        if self.show_thumbnails:
+            thumb = self._thumbnail(entry)
+            if thumb is not None:
+                return thumb
+        if windows_shell.AVAILABLE and has_own_icon(entry):
+            return self._own_icon(entry)
+        return icon_for(entry)
+
+    def repaint_icons(self) -> None:
+        self._repaint_names()
+
     def _thumbnail(self, entry: Entry) -> QIcon | None:
         if entry.extension in IMAGE_EXTENSIONS and not entry.is_dir:
             thumb = self._thumbs.get(entry.path)

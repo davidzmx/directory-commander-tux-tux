@@ -222,6 +222,8 @@ def test_move_fallback_keeps_source_when_copy_fails(tmp_path, monkeypatch):
         return real_open(path, mode, *a, **k)
 
     monkeypatch.setattr("builtins.open", failing_open)
+    # En Windows copia el sistema (CopyFileExW), sin pasar por open: que falle también.
+    monkeypatch.setattr(fsops.win_copy, "copy_file", lambda *a, **k: (_ for _ in ()).throw(PermissionError("denegado")))
     result = fsops.transfer([str(src)], str(tmp_path / "d"), move=True)
     assert result.errors
     assert (src / "a.txt").exists()

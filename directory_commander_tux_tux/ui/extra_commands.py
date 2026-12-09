@@ -231,6 +231,8 @@ class ExtraCommands:
         else:
             raise ValueError(tr("Valor no válido para OPENAUDIO: {value}", value=value))
         self.config["open_audio"] = new_mode
+        if hasattr(self, "_update_media_open_buttons"):
+            self._update_media_open_buttons()
         self.statusBar().showMessage(tr("Audio: se abre con el editor interno") if new_mode == "viewer"
                                      else tr("Audio: se abre con la aplicación del sistema"), 3000)
 
