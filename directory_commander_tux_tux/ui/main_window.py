@@ -128,6 +128,7 @@ MENU_ITEMS = [
     (N_("&Ver"), None, None, None, None, False),
     (N_("&Ver"), N_("Vista plana"), "flat", "Ctrl+Shift+V", "Set FLATVIEW=Toggle", False),
     (N_("&Ver"), N_("Mostrar ocultos"), None, "Ctrl+H", "Set HIDDEN=Toggle", False),
+    (N_("&Ver"), N_("Mostrar ocultos en el árbol"), "treehidden", None, "Set TREEHIDDEN=Toggle", False),
     (N_("&Ver"), N_("Filtrar…"), "filter", "Ctrl+F", "Set FILTER=Show", False),
     (N_("&Ver"), N_("Marcas de IA"), "aimarks", None, "Set GENERATIONMARKS=Toggle", False),
     (N_("&Ver"), N_("Abrir vídeos con el visor interno"), "openvideos", None, "Set OPENVIDEOS=Toggle", False),
@@ -1217,7 +1218,8 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     def _build_docks(self) -> None:
         self._dock_buttons: list[tuple[QToolButton, str]] = []
-        self.tree = FolderTree(bool(self.config.get("show_hidden", False)))
+        self._tree_hidden_buttons: list[QToolButton] = []
+        self.tree = FolderTree(self._tree_shows_hidden())
         self.tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
         self.tree.pathActivated.connect(self._tree_path_activated)
         self.tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.source, paths, target, move))
@@ -1225,7 +1227,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.tree.deviceActivated.connect(lambda device: self.open_device(device, self.source))
         self.tree.deviceMenuRequested.connect(lambda device, where: self._device_menu(device, lambda: self.source).exec(where))
         self.tree_dock = self._dock(tr("Árbol de Carpetas"), "tree", self.tree, Qt.DockWidgetArea.LeftDockWidgetArea,
-                                    [("collapse", tr("Plegar todo"), self.tree.collapseAll)])
+                                    [("collapse", tr("Plegar todo"), self.tree.collapseAll), self._tree_hidden_button()])
         self.tree_dock.visibilityChanged.connect(lambda _v: self._update_menu_checks())
         self.pane_trees: list[FolderTree] = []
         self.tree_panels: list[QWidget] = []
@@ -1341,7 +1343,7 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     def _build_pane_tree(self, side: int) -> None:
         """El árbol propio de un lado, para los estilos de doble árbol. Actúa siempre sobre el panel de su lado."""
-        tree = FolderTree(bool(self.config.get("show_hidden", False)))
+        tree = FolderTree(self._tree_shows_hidden())
         tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
         # Busca su número cada vez: al cerrar otro panel puede cambiar.
         tree.pathActivated.connect(lambda path: self._pane_tree_activated(self.pane_trees.index(tree), path))
@@ -1355,7 +1357,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self._title_bar(tr("Árbol de Carpetas"), [("collapse", tr("Plegar todo"), tree.collapseAll), ("close", tr("Ocultar"), panel.hide)]))
+        layout.addWidget(self._title_bar(tr("Árbol de Carpetas"), [("collapse", tr("Plegar todo"), tree.collapseAll), self._tree_hidden_button(),
+                                                                ("close", tr("Ocultar"), panel.hide)]))
         layout.addWidget(tree, 1)
         panel.hide()
         self.sides[side].insertWidget(0, panel)
@@ -1833,9 +1836,23 @@ class MainWindow(ExtraCommands, QMainWindow):
         label = QLabel(title)
         label.setMinimumWidth(20)
         row.addWidget(label, 1)
-        for icon, tip, action in tools:
-            row.addWidget(self._title_button(icon, tip, action))
+        for tool in tools:  # (icono, texto, acción), o un botón ya hecho
+            row.addWidget(tool if isinstance(tool, QWidget) else self._title_button(*tool))
         return bar
+
+    def _tree_shows_hidden(self) -> bool:
+        """Los árboles tienen su propio ajuste: pueden ocultar las carpetas ocultas aunque los paneles las muestren. Hasta que se cambia
+        por primera vez, sigue al de los paneles, como antes de que existiera."""
+        return bool(self.config.get("tree_show_hidden", self.config.get("show_hidden", False)))
+
+    def _tree_hidden_button(self) -> QToolButton:
+        """Junto a «Plegar todo»: muestra u oculta las carpetas ocultas en los árboles, no en los paneles."""
+        button = self._title_button("treehidden", tr("Mostrar las carpetas ocultas en el árbol (no cambia los paneles)"),
+                                    lambda: self.run_command("Set TREEHIDDEN=Toggle"))
+        button.setCheckable(True)
+        button.setChecked(self._tree_shows_hidden())
+        self._tree_hidden_buttons.append(button)
+        return button
 
     def _title_button(self, icon: str, tip: str, action) -> QToolButton:
         button = QToolButton()
@@ -1862,6 +1879,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set METAPANE=Toggle": lambda: not self.meta_dock.isHidden(),
             "Set FLATVIEW=Toggle": lambda: self.source.flat,
             "Set HIDDEN=Toggle": lambda: bool(self.config.get("show_hidden", False)),
+            "Set TREEHIDDEN=Toggle": self._tree_shows_hidden,
             "Set GENERATIONMARKS=Toggle": lambda: self.config.get("show_generation_marks") is True,
             "Set OPENVIDEOS=Toggle": lambda: self.config.get("open_videos", "viewer") == "viewer",
             "Set OPENVIDEOS=viewer": lambda: self.config.get("open_videos", "viewer") == "viewer",
@@ -3962,12 +3980,33 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.source.set_flat(not current if value.lower() == "toggle" else value.lower() in ("on", "yes"))
 
     def _set_hidden(self, value: str) -> None:
+        """Los paneles. Los árboles tienen su propio ajuste, `Set TREEHIDDEN`."""
         new = not self.config.get("show_hidden", False) if value.lower() == "toggle" else value.lower() in ("on", "yes")
         self.config["show_hidden"] = new
-        for tree in self.all_trees():
-            tree.set_show_hidden(new)
         for view in self.all_views():
             view.set_show_hidden(new)
+
+    def _apply_tree_hidden(self) -> None:
+        shown = self._tree_shows_hidden()
+        for tree in self.all_trees():
+            tree.set_show_hidden(shown)
+        self._tree_hidden_buttons = [button for button in self._tree_hidden_buttons if _alive(button)]
+        for button in self._tree_hidden_buttons:
+            button.setChecked(shown)
+
+    def _set_treehidden(self, value: str) -> None:
+        """Las carpetas ocultas en los árboles, sin cambiar los paneles."""
+        if value.lower() == "toggle":
+            new = not self._tree_shows_hidden()
+        elif value.lower() in ("on", "yes", "1"):
+            new = True
+        elif value.lower() in ("off", "no", "0"):
+            new = False
+        else:
+            raise ValueError(tr("Valor no válido para TREEHIDDEN: {value}", value=value))
+        self.config["tree_show_hidden"] = new
+        self._apply_tree_hidden()
+        self.statusBar().showMessage(tr("Árbol: carpetas ocultas visibles") if new else tr("Árbol: carpetas ocultas sin mostrar"), 3000)
 
     def _set_filter(self, _value: str) -> None:
         self.source.show_filter()

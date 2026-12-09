@@ -699,6 +699,7 @@ class ExtraCommands:
         self.favorites_bar.setVisible(bool(config.get("show_favorites_bar", False)))
         self._apply_bar_lock()
         self._set_hidden("on" if config.get("show_hidden", False) else "off")
+        self._apply_tree_hidden()
         self._set_expandablefolders("on" if config.get("expandable_folders", True) else "off")
         self._set_friendlydates(config.get("friendly_dates", "off"))
         self._set_fullrowselect("on" if config.get("full_row_select", False) else "off")

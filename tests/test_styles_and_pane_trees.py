@@ -459,8 +459,59 @@ def test_favorites_and_hidden_reach_every_tree(window, folders):
     window.config["favorites"] = [{"label": "F", "path": str(folders[0])}]
     window._rebuild_favorites_bar()
     assert all(tree.favorites_item.childCount() == 1 for tree in window.all_trees())
-    window.run_command("Set HIDDEN=On")
+    window.run_command("Set TREEHIDDEN=On")
     assert all(tree.show_hidden for tree in window.all_trees())
+
+
+def test_the_tree_shows_hidden_folders_on_its_own(window, folders):
+    """El botón junto a «Plegar todo» cambia los árboles, no los paneles; y «Mostrar ocultos», los paneles, no los árboles."""
+    from directory_commander_tux_tux.ui.main_window import MENU_ITEMS
+
+    window.run_command("Set DUAL=Vertical")
+    window.run_command('Set STYLE="Vertical doble árbol"')
+    assert len(window._tree_hidden_buttons) >= 2  # el del árbol general y el de cada panel
+    # Este `window` empieza mostrando los ocultos en los paneles, y el árbol, mientras no se cambie, hace lo mismo.
+    assert all(button.isChecked() for button in window._tree_hidden_buttons) and window.tree.show_hidden
+    window.run_command("Set TREEHIDDEN=Off")
+    assert not any(button.isChecked() for button in window._tree_hidden_buttons) and not any(tree.show_hidden for tree in window.all_trees())
+    window.run_command("Set HIDDEN=On")
+    assert all(view.show_hidden for view in window.all_views()) and not any(tree.show_hidden for tree in window.all_trees())
+    window._tree_hidden_buttons[0].click()
+    assert window.config["tree_show_hidden"] is True and all(tree.show_hidden for tree in window.all_trees())
+    assert all(button.isChecked() for button in window._tree_hidden_buttons)  # todos a la vez
+    window.run_command("Set HIDDEN=Off")
+    assert not any(view.show_hidden for view in window.all_views()) and all(tree.show_hidden for tree in window.all_trees())
+    window._tree_hidden_buttons[-1].click()
+    assert window.config["tree_show_hidden"] is False and not any(button.isChecked() for button in window._tree_hidden_buttons)
+    assert "Set TREEHIDDEN=Toggle" in [item[4] for item in MENU_ITEMS]
+    with pytest.raises(ValueError):
+        window._set_treehidden("quizás")
+
+
+def test_the_tree_setting_starts_like_the_panels(window):
+    """Antes de existir, el árbol seguía a «Mostrar ocultos»: quien los veía, los sigue viendo hasta que lo cambie."""
+    window.config.data.pop("tree_show_hidden", None)
+    window.config["show_hidden"] = True
+    assert window._tree_shows_hidden()
+    window.config["tree_show_hidden"] = False
+    assert not window._tree_shows_hidden()
+
+
+def test_hidden_folders_disappear_from_the_tree_but_stay_in_the_panel(window, tmp_path):
+    folder = tmp_path / "con-oculta"
+    folder.mkdir()
+    hidden_folder(folder)
+    (folder / "visible").mkdir()
+    window.run_command("Set HIDDEN=On")
+    window.run_command("Set TREEHIDDEN=On")  # para que el árbol llegue a la carpeta aunque cuelgue de otra oculta, como AppData
+    window.source.navigate(str(folder))
+    item = item_for(window.tree, folder)
+    item.setExpanded(True)  # el árbol lee las subcarpetas al desplegarla
+    names = lambda: sorted(item.child(row).text(0) for row in range(item.childCount()))  # noqa: E731
+    assert wait_until(lambda: names() == [".oculta", "visible"])
+    window.run_command("Set TREEHIDDEN=Off")
+    assert wait_until(lambda: names() == ["visible"])  # en el árbol, ya no
+    assert wait_until(lambda: {".oculta", "visible"} <= {entry.name for entry in window.source.model.entries})  # en el panel, sí
 
 
 def test_saved_style_remembers_the_double_tree(window, monkeypatch):

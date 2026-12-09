@@ -2813,6 +2813,7 @@ def test_select_paths_accepts_unnormalized(window, tree):
 def test_tree_follows_source_at_startup(window, tree):
     left, _ = tree
     window.run_command("Set HIDDEN=On")  # en Windows, el directorio temporal cuelga de AppData, que está oculto
+    window.run_command("Set TREEHIDDEN=On")  # y el árbol tiene su propio ajuste
     window.source.navigate(str(left / "subcarpeta"))
     target = os.path.normcase(os.path.normpath(str(left / "subcarpeta")))
     assert wait_until(lambda: os.path.normcase(os.path.normpath(window.tree.current_path() or ".")) == target, 15), (window.tree.current_path(), target)

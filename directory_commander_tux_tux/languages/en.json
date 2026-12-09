@@ -2485,6 +2485,11 @@
     "Cambiar entre abrir el audio con el editor interno o con la aplicación del sistema": "Switch between opening audio with the built-in editor or with the system application",
     "Abrir el audio con la aplicación del sistema": "Open audio with the system application",
     "Abrir audio: Editor interno (clic para usar la aplicación del sistema)": "Open audio: Built-in editor (click to use the system application)",
-    "Abrir audio: Aplicación del sistema (clic para usar el editor interno)": "Open audio: System application (click to use the built-in editor)"
+    "Abrir audio: Aplicación del sistema (clic para usar el editor interno)": "Open audio: System application (click to use the built-in editor)",
+    "Mostrar ocultos en el árbol": "Show hidden in the tree",
+    "Mostrar las carpetas ocultas en el árbol (no cambia los paneles)": "Show hidden folders in the tree (the panes don’t change)",
+    "Árbol: carpetas ocultas visibles": "Tree: hidden folders shown",
+    "Árbol: carpetas ocultas sin mostrar": "Tree: hidden folders not shown",
+    "Valor no válido para TREEHIDDEN: {value}": "Invalid value for TREEHIDDEN: {value}"
   }
 }
