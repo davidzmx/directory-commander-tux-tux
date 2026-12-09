@@ -18,6 +18,7 @@ class DriveWatcher(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.last: dict | None = None
+        self.previous: dict | None = None  # lo de antes del último cambio: para saber qué unidad se ha quitado
         # Solo se avisa a quien mira ahora: avisar a todas las listas y los árboles que se han creado, cada vez que cambia el espacio
         # libre de una unidad, que es a cada momento, sería trabajo en balde.
         self._users: dict[int, tuple[QObject, object]] = {}
@@ -58,7 +59,7 @@ class DriveWatcher(QObject):
             self._busy = False
             if found != self.last:
                 first = self.last is None
-                self.last = found
+                self.previous, self.last = self.last, found
                 if not first:  # la primera vez solo se apunta cómo está
                     self.changed.emit(found)
 

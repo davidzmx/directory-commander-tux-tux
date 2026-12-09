@@ -2490,6 +2490,8 @@
     "Mostrar las carpetas ocultas en el árbol (no cambia los paneles)": "Show hidden folders in the tree (the panes don’t change)",
     "Árbol: carpetas ocultas visibles": "Tree: hidden folders shown",
     "Árbol: carpetas ocultas sin mostrar": "Tree: hidden folders not shown",
-    "Valor no válido para TREEHIDDEN: {value}": "Invalid value for TREEHIDDEN: {value}"
+    "Valor no válido para TREEHIDDEN: {value}": "Invalid value for TREEHIDDEN: {value}",
+    "{device} ya no está: sus pestañas pasan a «Este equipo»": "{device} is gone: its tabs move to «This PC»",
+    "{device} ya no está: se cerraron sus pestañas": "{device} is gone: its tabs were closed"
   }
 }

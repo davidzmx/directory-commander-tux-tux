@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStyleOptionViewItem
 
 from directory_commander_tux_tux.core import devices
+from directory_commander_tux_tux.ui import main_window as main_window_module
 from directory_commander_tux_tux.ui.folder_tree import PATH_ROLE, USAGE_ROLE, FolderTree
 from directory_commander_tux_tux.ui.model import EntryRole
 from tests.test_ui import app, tree, wait_until, window  # noqa: F401 - se usan como fixtures
@@ -152,6 +153,83 @@ def test_unmounting_moves_away_the_panes_inside(window, monkeypatch, tmp_path):
     window.unmount_device("/dev/sdb1")
     assert wait_until(lambda: unmounted == ["/dev/sdb1"])
     assert view.path == os.path.expanduser("~")
+
+
+def _usb_with_tabs(window, tmp_path):
+    """Un USB montado y, en el primer panel, dos pestañas dentro de él y una fuera."""
+    point = tmp_path / "usb"
+    (point / "fotos").mkdir(parents=True)
+    (point / "música").mkdir()
+    group = window.groups[0]
+    outside = group.current.path
+    inside = [group.add_tab(str(point / "fotos")), group.add_tab(str(point / "música"))]
+    assert wait_until(lambda: all(view.path.startswith(str(point)) for view in inside))
+    return group, point, outside
+
+
+@linux_only
+def test_unmounting_closes_the_tabs_inside(window, monkeypatch, tmp_path):
+    usb = devices.Device("/dev/sdb1", "USB", str(tmp_path / "usb"), 1, True, "/dev/sdb")
+    monkeypatch.setattr(devices, "list_devices", lambda: [usb])
+    window._refresh_devices()
+    assert wait_until(lambda: window._devices == [usb])
+    group, point, outside = _usb_with_tabs(window, tmp_path)
+    count = group.count()
+    reports = []
+    monkeypatch.setattr(window, "_report", reports.append)
+    monkeypatch.setattr(window, "_device_job", lambda *args: None)  # sin desmontar de verdad
+    window.unmount_device("/dev/sdb1", eject=True)
+    assert group.count() == count - 2 and [group.widget(i).path for i in range(group.count())] == [outside]
+    assert reports == ["USB ya no está: se cerraron sus pestañas"]
+
+
+def test_a_device_removed_from_outside_closes_its_tabs(window, monkeypatch, tmp_path):
+    """Expulsado desde el escritorio: el programa lo nota al volver a leer los dispositivos."""
+    monkeypatch.setattr(main_window_module, "has_computer_view", lambda: False)
+    usb = devices.Device("/dev/sdb1", "USB", str(tmp_path / "usb"), 1, True, "/dev/sdb")
+    window._devices = [usb]
+    group, _point, outside = _usb_with_tabs(window, tmp_path)
+    gone = devices.Device("/dev/sdb1", "USB", "", 1, True, "/dev/sdb")  # sigue conectado, pero ya sin montar
+    monkeypatch.setattr(devices, "list_devices", lambda: [gone])
+    window._refresh_devices()
+    assert wait_until(lambda: window._devices == [gone])
+    assert [group.widget(i).path for i in range(group.count())] == [outside]
+
+
+def test_the_last_tab_of_a_pane_goes_home_instead_of_closing(window, monkeypatch, tmp_path):
+    monkeypatch.setattr(main_window_module, "has_computer_view", lambda: False)
+    point = tmp_path / "usb"
+    point.mkdir()
+    view = window.groups[1].current
+    view.navigate(str(point))
+    assert wait_until(lambda: view.path == str(point))
+    count = window.groups[1].count()
+    closed = []
+    monkeypatch.setattr(window, "last_tab_closed", closed.append)  # con «cerrar la ventana con la última pestaña» activado, la cerraría
+    assert window._leave_removed(str(point), "USB") == 1
+    assert window.groups[1].count() == count and not closed and wait_until(lambda: view.path == os.path.expanduser("~"))
+
+
+def test_on_windows_the_tabs_go_to_this_pc_and_none_is_closed(window, monkeypatch, tmp_path):
+    """En Windows no se cierra ninguna: como el Explorador, van a «Este equipo»."""
+    from directory_commander_tux_tux.core.listing import COMPUTER_PATH
+    from directory_commander_tux_tux.ui import drive_watch
+
+    group, point, outside = _usb_with_tabs(window, tmp_path)
+    monkeypatch.setattr(main_window_module, "has_computer_view", lambda: True)
+    went = []
+    for index in range(group.count()):
+        view = group.widget(index)
+        monkeypatch.setattr(view, "navigate", lambda path, *args, v=view, **kwargs: went.append((v, path)))
+    count = group.count()
+    monkeypatch.setattr(drive_watch.watcher(), "previous", {str(point): (100, 50), "/otra": (100, 50)})
+    window._drives_changed({"/otra": (100, 50)})  # la unidad del USB ya no está
+    assert group.count() == count and [path for _view, path in went] == [COMPUTER_PATH, COMPUTER_PATH]
+    went.clear()
+    monkeypatch.setattr(drive_watch.watcher(), "previous", {"/otra": (100, 50)})
+    window._drives_changed({"/otra": (100, 40)})  # solo cambió el espacio libre: nada que hacer
+    assert not went
+    assert outside
 
 
 # ------------------------------------------------------------------ un clic

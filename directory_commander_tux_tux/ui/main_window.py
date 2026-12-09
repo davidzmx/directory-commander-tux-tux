@@ -26,7 +26,7 @@ from ..core import media_info
 from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, entry_from_path, format_size, format_time, has_computer_view, is_results, results_exist, results_name, results_path,
                             location_label)
-from . import clipboard, theme
+from . import clipboard, drive_watch, theme
 from .background import GuiAsker, collect_garbage_in_gui_thread, run_bg
 from .check_combo import CheckCombo
 from .batch_rename import BatchRenameDialog
@@ -1263,6 +1263,8 @@ class MainWindow(ExtraCommands, QMainWindow):
             self._udisks.bus()  # se abre ya: si luego algún programa acapara las conexiones del sistema, esta sigue sirviendo
             self._devices_timer.start()
             QTimer.singleShot(0, self._refresh_devices)
+        if has_computer_view():  # una unidad que se quita, como un USB expulsado desde Windows: sus pestañas van a «Este equipo»
+            drive_watch.watcher().watch(self, self._drives_changed)
         self._terminal_start_folders: dict[int, str] = {}
         self.terminal_shell_boxes: list[ShellBox] = []
         self.terminal_ssh_buttons: list[QToolButton] = []
@@ -4089,6 +4091,10 @@ class MainWindow(ExtraCommands, QMainWindow):
             if not _alive(self):
                 return
             if devices.changed(self._devices, found):
+                still = {device.mount_point for device in found if device.mounted}
+                for device in self._devices:  # quitado desde fuera, como al expulsarlo desde el escritorio
+                    if device.mounted and device.mount_point not in still:
+                        self._leave_removed(device.mount_point, device.name)
                 self._devices = found
                 for tree in self.all_trees():
                     tree.set_devices(found)
@@ -4174,10 +4180,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         if found is None:
             return
         mounted = [device for device in self._devices if device.mounted and (device.drive == found.drive if eject else device.path == path)]
-        for device in mounted:
-            for view in self.all_views():
-                if not remote.is_remote(view.path) and _inside(view.path, device.mount_point):
-                    view.navigate(platform_utils.home_dir())
+        for device in mounted:  # antes de desmontar: con una carpeta abierta dentro, el sistema no lo deja
+            self._leave_removed(device.mount_point, device.name)
         self.statusBar().showMessage(tr("Desmontando {device}…", device=found.name), 120000)
 
         def finished(_value=None) -> None:
@@ -4200,6 +4204,34 @@ class MainWindow(ExtraCommands, QMainWindow):
 
         self._device_job(by_udisks, lambda: devices.eject(found) if eject else devices.unmount(path), finished,
                          tr("No se pudo desmontar {device}: {exc}"), found.name)
+
+    def _leave_removed(self, mount_point: str, name: str) -> int:
+        """Las pestañas que estaban en un dispositivo que se desmonta o se quita. En Linux se cierran, y la única de su panel pasa a la
+        carpeta personal: un panel no se queda sin pestañas. En Windows ninguna se cierra: van a «Este equipo». Devuelve cuántas eran."""
+        moved = 0
+        for group in self.groups:
+            inside = [group.widget(index) for index in range(group.count())]
+            inside = [view for view in inside if not remote.is_remote(view.path) and view.path != COMPUTER_PATH and _inside(view.path, mount_point)]
+            for view in inside:
+                moved += 1
+                if has_computer_view():
+                    view.navigate(COMPUTER_PATH)
+                elif group.count() > 1:
+                    group.close_tab(group.indexOf(view))  # con una sola, `close_tab` podría cerrar la ventana
+                else:
+                    view.navigate(platform_utils.home_dir())
+        if moved:
+            self._report(tr("{device} ya no está: sus pestañas pasan a «Este equipo»", device=name) if has_computer_view()
+                         else tr("{device} ya no está: se cerraron sus pestañas", device=name))
+        return moved
+
+    def _drives_changed(self, found: dict) -> None:
+        """Windows: las unidades que había y ya no están."""
+        previous = drive_watch.watcher().previous or {}
+        now = {os.path.normcase(drive) for drive in found}
+        for drive in previous:
+            if os.path.normcase(drive) not in now:
+                self._leave_removed(drive, drive.rstrip("\\/"))
 
     # ------------------------------------------------------------------ paneles remotos
     def _set_sftp(self, value: str) -> None:

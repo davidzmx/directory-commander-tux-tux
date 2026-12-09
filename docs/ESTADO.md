@@ -82,7 +82,9 @@ Qué incluye la versión 1.0, sus límites y lo que falta por verificar.
 
 ### Sin implementar
 
-Scripts, colecciones, etiquetas y colores, colores por tipo de archivo (propuesta en `docs/PLAN_COLORES_POR_TIPO.md`), borrado seguro, envío por correo, bloqueo de pestañas, editor de grupos de pestañas y cerrar una pestaña al expulsar su dispositivo.
+Scripts, colecciones, etiquetas y colores, colores por tipo de archivo (propuesta en `docs/PLAN_COLORES_POR_TIPO.md`), borrado seguro, envío por correo, bloqueo de pestañas y editor de grupos de pestañas.
+
+Al desmontar o quitar un dispositivo en Linux se cierran sus pestañas antes de desmontarlo (si falla, ya están cerradas), y la única de un panel va a la carpeta personal, también con «cerrar la ventana con la última pestaña» activado. Uno que se quita desde otro programa se nota al volver a leer los dispositivos. En Windows las unidades se consultan cada 2 s: al desaparecer una, sus pestañas van a «Este equipo». Probado con pruebas automáticas; en Windows, con una unidad de verdad, no.
 
 ## Lo que falta por verificar
 
