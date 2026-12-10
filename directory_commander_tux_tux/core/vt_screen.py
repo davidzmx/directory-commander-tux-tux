@@ -70,6 +70,11 @@ class Screen:
         self.cursor_visible = True
         self.app_cursor = False
         self.bracketed_paste = False
+        # El ratón que pide el programa (vim, htop, mc…): 0, ninguno; 1000, clics; 1002, también arrastres; 1003, también el
+        # movimiento sin botón. `mouse_sgr` (1006): las posiciones en decimal, sin el límite de 223 columnas del formato antiguo.
+        self.mouse_mode = 0
+        self.mouse_sgr = False
+        self.rows_moved = False  # el último cambio de ancho movió texto de una fila a otra (ver `_reflow`)
         self.autowrap = True
         self.insert_mode = False
         self.origin_mode = False
@@ -463,6 +468,13 @@ class Screen:
                 self._set_alt_screen(on, save_cursor=mode == 1049)
             elif mode == 2004:
                 self.bracketed_paste = on
+            elif mode in (9, 1000, 1002, 1003):
+                if on:
+                    self.mouse_mode = 1000 if mode == 9 else mode
+                elif self.mouse_mode == (1000 if mode == 9 else mode):
+                    self.mouse_mode = 0
+            elif mode == 1006:
+                self.mouse_sgr = on
 
     def _set_alt_screen(self, on: bool, save_cursor: bool) -> None:
         """Los programas a pantalla completa no dejan rastro: al salir vuelve lo que había."""
@@ -546,20 +558,123 @@ class Screen:
                     style = style._replace(**{"fg" if code == 38 else "bg": color})
         self.style = style
 
+    # ------------------------------------------------------------------ ratón
+    def mouse_report(self, button: int, column: int, row: int, release: bool = False, motion: bool = False) -> bytes:
+        """Lo que se le escribe al programa por un clic, un arrastre o la rueda, en la celda (column, row), contando desde 1.
+        `button`: 0 izquierdo, 1 central, 2 derecho, 3 ninguno (movimiento), 64 y 65 la rueda; más 4 Mayús, 8 Alt y 16 Ctrl."""
+        code = button + (32 if motion else 0)
+        if self.mouse_sgr:
+            return f"\x1b[<{code};{column};{row}{'m' if release else 'M'}".encode()
+        if release:
+            code = (code & ~3) | 3  # el formato antiguo no dice qué botón se soltó
+        if column > 223 or row > 223:
+            return b""  # no cabe en un byte
+        return bytes([0x1b, ord("["), ord("M"), 32 + code, 32 + column, 32 + row])
+
     # ------------------------------------------------------------------ tamaño
     def resize(self, cols: int, rows: int) -> None:
         cols, rows = max(1, cols), max(1, rows)
         if (cols, rows) == (self.cols, self.rows):
             return
-        if self._main_lines is not None:
-            self._main_lines = self._fit_lines(self._main_lines, cols, rows)
-        self.y = self._fit_rows(self.lines, rows, keep_history=not self.alt)
-        self.lines = self._fit_lines(self.lines, cols, rows)
+        reflowed = cols != self.cols and not self.alt
+        if reflowed:
+            self._reflow(cols, rows)  # las líneas largas se vuelven a partir al ancho nuevo, también las del historial
+        else:
+            if self._main_lines is not None:
+                self._main_lines = self._fit_lines(self._main_lines, cols, rows)
+            self.y = self._fit_rows(self.lines, rows, keep_history=not self.alt)
+            self.lines = self._fit_lines(self.lines, cols, rows)
         self.cols, self.rows = cols, rows
         self._top, self._bottom = 0, rows - 1
         self._tabs = {stop for stop in self._tabs if stop < cols} | set(range(0, cols, 8))
         self.x = min(self.x, cols - 1)
-        self._pending_wrap = False
+        if not reflowed:
+            self._pending_wrap = False
+
+    def _reflow(self, cols: int, rows: int) -> None:
+        """Junta las filas de cada línea (las que siguen en la siguiente por no caber) y las vuelve a partir a `cols` columnas,
+        con el cursor en el mismo carácter. Al estrechar no se pierde lo de la derecha, y al ensanchar vuelve a su sitio."""
+        rows_before = list(self.history) + self.lines
+        self.rows_moved = any(row.wrapped for row in rows_before)  # si alguna línea ocupa varias filas, antes o después
+        cursor_row = len(self.history) + self.y
+        cursor_column = self.x + (1 if self._pending_wrap else 0)
+        # Lo que hay debajo del cursor en blanco no es texto: se quita, y al final se rellena hasta llenar la pantalla.
+        last = len(rows_before) - 1
+        while last > cursor_row and not any(cell != BLANK for cell in rows_before[last]):
+            last -= 1
+        new_rows: list[Line] = []
+        new_cursor = (0, 0)
+        index = 0
+        while index <= last:
+            # Una línea lógica: sus filas hasta la que ya no sigue.
+            cells: list = []
+            offset = None
+            while True:
+                row = rows_before[index]
+                part = list(row)
+                if row.wrapped and index + 1 <= last:
+                    following = rows_before[index + 1]
+                    # Una letra de ancho doble que no cupo al final dejó una celda vacía: no es un espacio del texto.
+                    if part and part[-1] == BLANK and following and len(following) > 1 and following[1][0] == _WIDE_TAIL:
+                        part = part[:-1]
+                if index == cursor_row:
+                    offset = len(cells) + min(cursor_column, len(row))
+                cells.extend(part)
+                if not (row.wrapped and index < last):
+                    break
+                index += 1
+            index += 1
+            end = len(cells)
+            while end > 0 and cells[end - 1] == BLANK:
+                end -= 1
+            if offset is not None:
+                end = max(end, offset)  # los espacios hasta el cursor sí cuentan: son lo ya escrito
+            cells = cells[:end]
+            first_row = len(new_rows)
+            row = Line()
+            position = 0
+            spot = None
+            while position < len(cells):
+                cell = cells[position]
+                width = 2 if position + 1 < len(cells) and cells[position + 1][0] == _WIDE_TAIL else 1
+                if len(row) + width > cols:
+                    self.rows_moved = True
+                    row.extend([BLANK] * (cols - len(row)))
+                    row.wrapped = True
+                    new_rows.append(row)
+                    row = Line()
+                if offset is not None and position == offset:
+                    spot = (len(new_rows), len(row))
+                row.extend(cells[position:position + width])
+                position += width
+            if offset is not None and spot is None:  # el cursor está detrás del último carácter
+                spot = (len(new_rows), len(row))
+            row.extend([BLANK] * (cols - len(row)))
+            new_rows.append(row)
+            if spot is not None:
+                new_cursor = spot
+            elif first_row == len(new_rows):
+                new_rows.append(Line([BLANK] * cols))
+        cursor_y, cursor_x = new_cursor
+        pending = False
+        if cursor_x >= cols:  # justo al final de una fila llena: el siguiente carácter irá a la siguiente
+            cursor_x, pending = cols - 1, True
+        # La pantalla acaba en la última fila con texto, o en la del cursor si está más abajo; lo de arriba va al historial.
+        start = max(0, min(len(new_rows) - rows, cursor_y))
+        if cursor_y - start >= rows:
+            start = cursor_y - rows + 1
+        visible = new_rows[start:start + rows]
+        visible.extend(Line([BLANK] * cols) for _row in range(rows - len(visible)))
+        filed = new_rows[:start]
+        overflow = max(0, len(filed) - (self.history.maxlen or len(filed)))
+        self.dropped += overflow + max(0, len(self.history) - len(filed))  # mantiene estable el número de la última fila
+        self.history.clear()
+        self.history.extend(filed[overflow:])
+        self.lines = visible
+        self.y, self.x = cursor_y - start, cursor_x
+        self._pending_wrap = pending
+        if self._saved_cursor is not None:
+            self._saved_cursor = (min(self._saved_cursor[0], cols - 1), min(self._saved_cursor[1], rows - 1)) + tuple(self._saved_cursor[2:])
 
     def _fit_rows(self, lines: list[Line], rows: int, keep_history: bool) -> int:
         """Si faltan filas se quitan las vacías de abajo y luego, para no perder el cursor, las de arriba. Devuelve la fila del cursor."""

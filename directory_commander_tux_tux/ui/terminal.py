@@ -126,6 +126,8 @@ class TerminalView(QAbstractScrollArea):
         self._credits = threading.Semaphore(_PENDING_CHUNKS)
         self._selection: tuple[tuple[int, int], tuple[int, int]] | None = None
         self._selecting = False
+        self._mouse_button: int | None = None  # el botón que tiene pulsado el programa que pidió el ratón
+        self._mouse_cell: tuple[int, int] | None = None  # la última celda que se le dijo, para no repetirla al arrastrar
         self._current_folder = ""
         self._wanted_folder: str | None = None
         self._line_started = False
@@ -139,6 +141,7 @@ class TerminalView(QAbstractScrollArea):
         if sys.platform != "win32":
             self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)  # si apareciese con el primer historial, la terminal se estrecharía y recortaría lo ya escrito
         self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        self.viewport().setMouseTracking(True)  # el movimiento sin botón, para los programas que lo piden (modo 1003)
         self.setAcceptDrops(True)  # Qt lo pasa también a la zona de dentro, que es la que recibe el arrastre
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setFamilies([*_FONT_FAMILIES, font.family()])
@@ -415,6 +418,8 @@ class TerminalView(QAbstractScrollArea):
         return menu
 
     def contextMenuEvent(self, event) -> None:
+        if event.reason() == event.Reason.Mouse and self._program_wants_mouse(event.modifiers()):
+            return  # el clic derecho ya se le dio al programa
         self.build_menu().exec(event.globalPos())
 
     # ------------------------------------------------------------------ soltar archivos
@@ -459,8 +464,38 @@ class TerminalView(QAbstractScrollArea):
         super().focusOutEvent(event)
         self.viewport().update()
 
+    # Si el programa pidió el ratón (vim, htop, mc…), los clics, los arrastres y la rueda son suyos. Con Mayús se selecciona
+    # texto como siempre, para poder copiar aunque lo haya pedido.
+    _MOUSE_BUTTONS = {Qt.MouseButton.LeftButton: 0, Qt.MouseButton.MiddleButton: 1, Qt.MouseButton.RightButton: 2}
+
+    def _program_wants_mouse(self, modifiers) -> bool:
+        bar = self.verticalScrollBar()
+        return (self.screen_.mouse_mode != 0 and self.session is not None and bar.value() == bar.maximum()
+                and not modifiers & Qt.KeyboardModifier.ShiftModifier)
+
+    def _screen_cell(self, position) -> tuple[int, int]:
+        """La celda de la pantalla, contando desde 1, como la entienden los programas."""
+        column = max(0, min(int(position.x() // self._cell_width), self.screen_.cols - 1))
+        row = max(0, min(int(position.y() // self._cell_height), self.screen_.rows - 1))
+        return column + 1, row + 1
+
+    def _send_mouse(self, button: int, event, release: bool = False, motion: bool = False) -> None:
+        modifiers = event.modifiers()
+        extra = (8 if modifiers & Qt.KeyboardModifier.AltModifier else 0) + (16 if modifiers & Qt.KeyboardModifier.ControlModifier else 0)
+        cell = self._screen_cell(event.position())
+        self._mouse_cell = cell
+        self._write(self.screen_.mouse_report(button + extra, *cell, release=release, motion=motion))
+
     def mousePressEvent(self, event) -> None:
         self.setFocus()
+        button = self._MOUSE_BUTTONS.get(event.button())
+        if button is not None and self._program_wants_mouse(event.modifiers()):
+            if self._selection:
+                self._selection = None
+                self.viewport().update()
+            self._mouse_button = button
+            self._send_mouse(button, event)
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             cell = self._cell_at(event.position())
             self._selection = (cell, cell)
@@ -468,11 +503,22 @@ class TerminalView(QAbstractScrollArea):
             self.viewport().update()
 
     def mouseMoveEvent(self, event) -> None:
+        mode = self.screen_.mouse_mode
+        if not self._selecting and (self._mouse_button is not None or mode == 1003) and self._program_wants_mouse(event.modifiers()):
+            if (mode == 1003 or (mode == 1002 and self._mouse_button is not None)) and self._screen_cell(event.position()) != self._mouse_cell:
+                self._send_mouse(3 if self._mouse_button is None else self._mouse_button, event, motion=True)
+            return
         if self._selecting and self._selection:
             self._selection = (self._selection[0], self._cell_at(event.position()))
             self.viewport().update()
 
-    def mouseReleaseEvent(self, _event) -> None:
+    def mouseReleaseEvent(self, event) -> None:
+        button = self._MOUSE_BUTTONS.get(event.button())
+        if button is not None and button == self._mouse_button:
+            self._mouse_button = None
+            if self.screen_.mouse_mode:  # si el programa ya no lo quiere, no se le dice nada
+                self._send_mouse(button, event, release=True)
+            return
         self._selecting = False
         if self._selection and self._selection[0] == self._selection[1]:
             self._selection = None
@@ -480,6 +526,9 @@ class TerminalView(QAbstractScrollArea):
 
     def mouseDoubleClickEvent(self, event) -> None:
         """Selecciona la palabra: lo que hay entre dos espacios, como una ruta o un nombre de archivo."""
+        if self._program_wants_mouse(event.modifiers()):
+            self.mousePressEvent(event)  # para el programa, el segundo clic es otro clic: él decide si es doble
+            return
         row, column = self._cell_at(event.position())
         cells = self.screen_.line(row - self.screen_.dropped)
         column = min(column, len(cells) - 1)
@@ -495,6 +544,11 @@ class TerminalView(QAbstractScrollArea):
         self.viewport().update()
 
     def wheelEvent(self, event) -> None:
+        if self._program_wants_mouse(event.modifiers()) and event.angleDelta().y():
+            button = 64 if event.angleDelta().y() > 0 else 65
+            for _step in range(max(1, abs(event.angleDelta().y()) // 120)):
+                self._send_mouse(button, event)
+            return
         if self.screen_.alt:  # sin historial: la rueda mueve el programa, como las flechas
             steps = abs(event.angleDelta().y()) // 120 * _WHEEL_LINES
             arrow = "A" if event.angleDelta().y() > 0 else "B"
@@ -617,7 +671,11 @@ class TerminalView(QAbstractScrollArea):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         cols, rows = self._grid_size()
+        self.screen_.rows_moved = False
         self.screen_.resize(cols, rows)
+        if self.screen_.rows_moved and self._selection:
+            self._selection = None  # alguna línea se volvió a partir: la selección ya no señala lo mismo
+            self._selecting = False
         self._refresh()
         self._resize_timer.start()  # el intérprete redibuja cada vez: al arrastrar, solo cuando se detiene
 

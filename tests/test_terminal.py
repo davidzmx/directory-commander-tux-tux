@@ -177,11 +177,11 @@ def test_resize_keeps_every_line_at_the_new_width():
     screen = Screen(5, 2)
     screen.feed_text("abcde")
     screen.resize(3, 3)
-    assert screen.display() == ["abc", "", ""] and screen.x == 2
+    assert screen.display() == ["abc", "de", ""] and (screen.y, screen.x) == (1, 2)  # lo que no cabe pasa a la fila siguiente
     screen.resize(8, 3)
     screen.feed_text("\x1b[1;8HZ")
     assert all(len(line) == 8 for line in screen.lines)
-    assert screen.display()[0] == "abc    Z"
+    assert screen.display()[0] == "abcde  Z"  # y al ensanchar vuelve a su sitio
 
 
 def test_selection_text_joins_wrapped_lines():
