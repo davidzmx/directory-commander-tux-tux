@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 from directory_commander_tux_tux.core import settings_io
 from directory_commander_tux_tux.core.config import DEFAULT_STYLES, METADATA_TOGGLE_COMMAND, VIEWER_TOGGLE_COMMAND, Config
 from directory_commander_tux_tux.ui.dialogs import PreferencesDialog
-from directory_commander_tux_tux.ui.folder_tree import LOADED_ROLE, FolderTree
+from directory_commander_tux_tux.ui.folder_tree import LOADED_ROLE, PATH_ROLE, FolderTree
 from directory_commander_tux_tux.ui.main_window import MainWindow
 
 
@@ -505,9 +505,21 @@ def test_hidden_folders_disappear_from_the_tree_but_stay_in_the_panel(window, tm
     window.run_command("Set HIDDEN=On")
     window.run_command("Set TREEHIDDEN=On")  # para que el árbol llegue a la carpeta aunque cuelgue de otra oculta, como AppData
     window.source.navigate(str(folder))
-    item = item_for(window.tree, folder)
-    item.setExpanded(True)  # el árbol lee las subcarpetas al desplegarla
-    names = lambda: sorted(item.child(row).text(0) for row in range(item.childCount()))  # noqa: E731
+    item_for(window.tree, folder)
+
+    def names():
+        """Se busca cada vez: al volver a leer el árbol, Windows puede destruir el elemento de la carpeta y crear otro."""
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+
+        iterator = QTreeWidgetItemIterator(window.tree)
+        while iterator.value():
+            item = iterator.value()
+            if same(item.data(0, PATH_ROLE) or ".", folder):
+                item.setExpanded(True)  # el árbol lee las subcarpetas al desplegarla
+                return sorted(item.child(row).text(0) for row in range(item.childCount()))
+            iterator += 1
+        return None
+
     assert wait_until(lambda: names() == [".oculta", "visible"])
     window.run_command("Set TREEHIDDEN=Off")
     assert wait_until(lambda: names() == ["visible"])  # en el árbol, ya no

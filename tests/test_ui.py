@@ -4963,8 +4963,11 @@ def test_expanding_from_the_start_stays_at_the_start_with_last_file_current(long
     items = view.thumbs
     model = view.model
     items.setCurrentIndex(model.index(model.rowCount() - 1, 0))
+    wait_for_layout(items)  # que el salto al archivo actual, si llega tarde, llegue antes de volver al principio
     bar = items.horizontalScrollBar()
     bar.setValue(0)
+    settle()
+    assert bar.value() == 0
     expand(view, "subcarpeta")
     wait_for_layout(items)
     assert bar.value() == 0
