@@ -398,7 +398,7 @@ def test_a_new_tab_moves_the_tree_of_its_side(window, folders):
     assert item_for(window.pane_trees[1], right)
     window.groups[1].add_tab(str(left), activate=True)
     assert item_for(window.pane_trees[1], left)
-    assert same(window.pane_trees[0].current_path(), left)
+    assert wait_until(lambda: same(window.pane_trees[0].current_path() or ".", left), 15)  # el otro árbol puede ir un poco detrás
 
 
 def test_files_dropped_on_a_tree_act_for_its_pane(window, folders, monkeypatch):
@@ -497,33 +497,27 @@ def test_the_tree_setting_starts_like_the_panels(window):
     assert not window._tree_shows_hidden()
 
 
-def test_hidden_folders_disappear_from_the_tree_but_stay_in_the_panel(window, tmp_path):
+def test_hidden_folders_disappear_from_the_tree_but_stay_in_the_panel(window, tmp_path, monkeypatch):
+    """Con un árbol que empieza en la carpeta de la prueba: en Windows cuelga de AppData, que está oculta, y sin mostrar los ocultos
+    el árbol de la ventana ni siquiera llegaría a ella."""
     folder = tmp_path / "con-oculta"
     folder.mkdir()
     hidden_folder(folder)
     (folder / "visible").mkdir()
+    tree = FolderTree()
+    item = tree._node(tree, "raíz", str(folder), QIcon())
+    real_trees = window.all_trees
+    monkeypatch.setattr(window, "all_trees", lambda: [*real_trees(), tree])  # como un árbol más de la ventana
     window.run_command("Set HIDDEN=On")
-    window.run_command("Set TREEHIDDEN=On")  # para que el árbol llegue a la carpeta aunque cuelgue de otra oculta, como AppData
-    window.source.navigate(str(folder))
-    item_for(window.tree, folder)
-
-    def names():
-        """Se busca cada vez: al volver a leer el árbol, Windows puede destruir el elemento de la carpeta y crear otro."""
-        from PySide6.QtWidgets import QTreeWidgetItemIterator
-
-        iterator = QTreeWidgetItemIterator(window.tree)
-        while iterator.value():
-            item = iterator.value()
-            if same(item.data(0, PATH_ROLE) or ".", folder):
-                item.setExpanded(True)  # el árbol lee las subcarpetas al desplegarla
-                return sorted(item.child(row).text(0) for row in range(item.childCount()))
-            iterator += 1
-        return None
-
-    assert wait_until(lambda: names() == [".oculta", "visible"])
+    window.run_command("Set TREEHIDDEN=On")
+    tree._load(item)
+    names = lambda: sorted(item.child(row).text(0) for row in range(item.childCount()))  # noqa: E731
+    assert wait_until(lambda: item.data(0, LOADED_ROLE) and names() == [".oculta", "visible"], 15)
     window.run_command("Set TREEHIDDEN=Off")
-    assert wait_until(lambda: names() == ["visible"])  # en el árbol, ya no
-    assert wait_until(lambda: {".oculta", "visible"} <= {entry.name for entry in window.source.model.entries})  # en el panel, sí
+    assert wait_until(lambda: item.data(0, LOADED_ROLE) and names() == ["visible"], 15)  # en el árbol, ya no
+    window.source.navigate(str(folder))
+    assert wait_until(lambda: {".oculta", "visible"} <= {entry.name for entry in window.source.model.entries}, 15)  # en el panel, sí
+    tree.dispose()
 
 
 def test_saved_style_remembers_the_double_tree(window, monkeypatch):

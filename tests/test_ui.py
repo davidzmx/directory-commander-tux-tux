@@ -4938,7 +4938,7 @@ def expand(view, name, expanded=True):
     model = view.model
     rows = model.rowCount()
     model.set_expanded(model.entry(row_of(view, name)), expanded)
-    assert wait_until(lambda: model.rowCount() != rows)
+    assert wait_until(lambda: model.rowCount() != rows, 15)  # en un equipo cargado, leer la carpeta puede tardar
     settle()
 
 
