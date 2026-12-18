@@ -36,6 +36,23 @@ def scanned_signature(path, background=QColor(247, 245, 240)):
 
 
 # ------------------------------------------------------------------ mis firmas
+def test_the_add_button_asks_for_the_image_and_its_name(app, tmp_path, monkeypatch):
+    """Al pulsar «Añadir…», Qt manda si el botón está marcado: no debe tomarse por la ruta de la imagen."""
+    from PySide6.QtWidgets import QPushButton
+
+    scan = scanned_signature(tmp_path / "scan.png")
+    folder = tmp_path / "firmas"
+    dialog = signatures.SignaturesDialog(str(folder))
+    asked = []
+    monkeypatch.setattr(signatures.QFileDialog, "getOpenFileName", lambda *args, **kwargs: asked.append("imagen") or (str(scan), ""))
+    monkeypatch.setattr(signatures.QInputDialog, "getText", lambda *args, **kwargs: asked.append(kwargs.get("text")) or ("Mía", True))
+    button = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Añadir…")
+    button.click()
+    assert asked == ["imagen", "scan"]  # primero la imagen y luego el nombre, que propone el del archivo
+    assert [signatures.display_name(path) for path in signatures.list_signatures(str(folder))] == ["Mía"]
+    dialog.deleteLater()
+
+
 def test_adding_a_signature_clears_the_background_and_crops_it(app, tmp_path):
     folder = tmp_path / "firmas"
     path = signatures.add_signature(str(folder), str(scanned_signature(tmp_path / "scan.png")), "Mía")
@@ -111,6 +128,55 @@ def test_the_viewer_shows_every_page_and_draws_them(viewer):
     assert viewer.zoom.currentData() == 150.0
 
 
+def test_page_thumbnails_are_big_from_the_start(viewer):
+    """Antes medía la primera sin imagen y todas se quedaban en una raya."""
+    from directory_commander_tux_tux.ui.pdf_viewer import THUMB
+
+    first = viewer.thumbnails.visualItemRect(viewer.thumbnails.item(0))
+    assert first.height() >= THUMB and first.width() >= THUMB * 400 / 500  # la hoja en blanco, con su forma, mientras llega
+    assert wait_until(lambda: (run_events(20), viewer.thumbnails.item(0).icon().availableSizes())[1])
+    assert viewer.thumbnails.visualItemRect(viewer.thumbnails.item(0)).height() >= THUMB
+
+
+def test_the_sign_menu_shows_each_signature_big_enough_to_tell_them_apart(viewer):
+    from PySide6.QtWidgets import QWidgetAction
+
+    from directory_commander_tux_tux.ui.pdf_viewer import SIGNATURE_PREVIEW
+
+    viewer._fill_sign_menu()
+    first = viewer.sign_menu.actions()[0]
+    assert isinstance(first, QWidgetAction) and first.text() == "Roja"
+    button = first.defaultWidget()
+    assert button.iconSize() == SIGNATURE_PREVIEW and button.text() == "Roja"  # un icono de menú son 16 píxeles
+    button.click()
+    assert viewer.placing is not None  # elegirla empieza a colocarla
+    viewer.cancel_placing()
+    first.trigger()  # también con el teclado
+    assert viewer.placing is not None
+    viewer.cancel_placing()
+
+
+def test_selecting_a_signature_does_not_blank_the_next_page(viewer):
+    """Las esquinas de la firma elegida se rellenan de blanco: ese relleno no debe quedarse para el borde de las páginas siguientes."""
+    from directory_commander_tux_tux.ui.pdf_viewer import GAP
+
+    canvas = viewer.canvas
+    page = QImage(10, 10, QImage.Format.Format_RGB32)
+    page.fill(QColor(30, 30, 90))
+    canvas._cache[1] = (canvas.render_scale(), page)  # la página 2 ya dibujada, oscura
+    viewer.start_placing(signatures.list_signatures(viewer.signatures_folder)[0])
+    viewer.place(viewer.new_placement(0, QPointF(200, 470)))  # abajo de la primera, y queda elegida
+    assert canvas.selected == 0
+    run_events(100)  # que acabe de colocarse la ventana: al cambiar de tamaño vuelve al principio de la página
+    canvas.verticalScrollBar().setValue(int(canvas._rects[1].top() - canvas.viewport().height() / 2))
+    canvas._cache[1] = (canvas.render_scale(), page)
+    shot = canvas.viewport().grab().toImage()  # se dibuja ya, sin esperar al bucle de eventos
+    second = canvas.page_rect(1)
+    assert second.top() + GAP < canvas.viewport().height()
+    color = QColor(shot.pixel(int(second.center().x()), int(second.top()) + 20))
+    assert (color.red(), color.green(), color.blue()) == (30, 30, 90)
+
+
 def test_placing_moving_resizing_and_undoing_a_signature(viewer):
     path = signatures.list_signatures(viewer.signatures_folder)[0]
     viewer.start_placing(path)
@@ -178,6 +244,44 @@ def test_saving_writes_a_signed_copy_and_shows_it(viewer, document, tmp_path, mo
     center = (placed.x + placed.width / 2, placed.y + placed.height / 2)
     assert is_red(pixel(target, 2, *center)) and is_white(pixel(target, 2, placed.x - 5, center[1]))
     assert viewer.path == os.path.normpath(str(target)) and viewer.placements == [] and "*" not in viewer.windowTitle()
+
+
+def test_the_save_button_asks_where_and_saves(viewer, document, tmp_path, monkeypatch):
+    """Pulsado de verdad: `clicked` manda si el botón está marcado, y no debe tomarse por el archivo de destino."""
+    from directory_commander_tux_tux.ui import pdf_viewer
+
+    viewer.start_placing(signatures.list_signatures(viewer.signatures_folder)[0])
+    click_page(viewer, 0, 100, 100)
+    target = tmp_path / "elegido.pdf"
+    asked = []
+    monkeypatch.setattr(pdf_viewer.QFileDialog, "getSaveFileName", lambda parent, title, suggested, filter: asked.append(suggested) or (str(target), ""))
+    viewer.save_button.click()
+    assert asked and asked[0].endswith("contrato (firmado).pdf") and target.exists()
+    assert viewer.path == os.path.normpath(str(target)) and viewer.placements == []
+
+
+def test_every_toolbar_button_can_be_pressed(viewer, monkeypatch):
+    """Ningún botón de la barra debe fallar al pulsarlo: los errores dentro de una señal no paran la prueba, así que se recogen aparte."""
+    import sys
+
+    from PySide6.QtWidgets import QToolButton
+
+    from directory_commander_tux_tux.ui import pdf_viewer
+
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, value, trace: errors.append(value))
+    monkeypatch.setattr(pdf_viewer.QFileDialog, "getSaveFileName", lambda *args, **kwargs: ("", ""))  # se cancela
+    monkeypatch.setattr(pdf_viewer.QMessageBox, "question", lambda *args, **kwargs: pdf_viewer.QMessageBox.StandardButton.No)
+    viewer.start_placing(signatures.list_signatures(viewer.signatures_folder)[0])
+    click_page(viewer, 0, 100, 100)  # con una firma puesta y elegida, todos están activos
+    # También los que no caben y quedan tras «»»; no el de ese menú, que es de Qt.
+    buttons = [button for button in viewer.findChildren(QToolButton)
+               if button.isEnabled() and button.menu() is None and button.objectName() != "qt_toolbar_ext_button"]
+    assert viewer.save_button in buttons and viewer.remove_button in buttons
+    for button in buttons:
+        button.click()
+        run_events(10)
+    assert errors == []
 
 
 def test_closing_with_unsaved_signatures_asks(viewer, monkeypatch):

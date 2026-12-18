@@ -13,8 +13,8 @@ from dataclasses import dataclass, replace
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QComboBox, QDockWidget, QInputDialog, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QFileDialog, QSpinBox,
-                               QToolButton)
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QFileDialog, QSizePolicy, QSpinBox,
+                               QToolButton, QWidgetAction)
 
 from .. import APP_NAME
 from ..core import pdf_sign
@@ -26,7 +26,8 @@ GAP = 12  # entre páginas, en píxeles
 ZOOMS = (25, 50, 75, 100, 125, 150, 200, 300, 400)
 POINTS_TO_PIXELS = 96 / 72  # al 100 %, una página A4 mide en pantalla lo que en papel
 HANDLE = 7  # radio de las esquinas para cambiar el tamaño de una firma
-THUMB = 110
+THUMB = 160  # el lado mayor de las miniaturas de las páginas
+SIGNATURE_PREVIEW = QSize(190, 60)  # cada firma en el menú de «Firmar», que se distinga
 MAX_CACHED_PAGES = 24
 DEFAULT_SIGNATURE_WIDTH = 170.0  # puntos: unos 6 cm
 
@@ -206,6 +207,7 @@ class PdfCanvas(QAbstractScrollArea):
             if cached is None or abs(cached[0] - scale) > 1e-6:
                 self.viewer.request(index, scale)
             painter.setPen(QPen(QColor(0, 0, 0, 60)))
+            painter.setBrush(Qt.BrushStyle.NoBrush)  # solo el borde: con relleno taparía la página
             painter.drawRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5))
             for match_rect, current in self.viewer.matches_on(index):
                 painter.fillRect(self.to_view(index, match_rect), QColor(255, 140, 0, 130) if current else QColor(255, 230, 0, 110))
@@ -221,6 +223,14 @@ class PdfCanvas(QAbstractScrollArea):
         painter.end()
 
     def _paint_signature(self, painter: QPainter, placed: PlacedSignature, selected: bool) -> None:
+        """Deja el pintor como estaba: el relleno blanco de las esquinas, si se quedara, taparía las páginas que se dibujan después."""
+        painter.save()
+        try:
+            self._draw_signature(painter, placed, selected)
+        finally:
+            painter.restore()
+
+    def _draw_signature(self, painter: QPainter, placed: PlacedSignature, selected: bool) -> None:
         area = self.to_view(placed.page, placed.rect())
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(area, placed.image)
@@ -471,7 +481,7 @@ class PdfViewer(QMainWindow):
         if text:
             button.setText(text)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        button.clicked.connect(slot)
+        button.clicked.connect(lambda _checked=False: slot())  # `clicked` manda si está pulsado: no debe llegar como argumento
         return button
 
     def _build_toolbar(self) -> None:
@@ -536,7 +546,6 @@ class PdfViewer(QMainWindow):
         self.thumbnails.setMovement(QListWidget.Movement.Static)
         self.thumbnails.setIconSize(QSize(THUMB, THUMB))
         self.thumbnails.setGridSize(QSize(THUMB + 16, THUMB + self.fontMetrics().height() + 14))
-        self.thumbnails.setUniformItemSizes(True)
         self.thumbnails.currentRowChanged.connect(lambda row: self.canvas.go_to(row) if row >= 0 and row != self.canvas.current_page() else None)
         self.thumbnails.verticalScrollBar().valueChanged.connect(lambda _value: self._request_visible_thumbnails())
         dock = QDockWidget(tr("Páginas"), self)
@@ -551,8 +560,12 @@ class PdfViewer(QMainWindow):
         self.thumbnails.blockSignals(True)
         self.thumbnails.clear()
         self._thumbs_requested.clear()
-        for number in range(len(self.sizes)):
-            self.thumbnails.addItem(QListWidgetItem(str(number + 1)))
+        sheets: dict[tuple[float, float], QIcon] = {}  # una por tamaño de página: en un PDF largo casi todas son iguales
+        for number, size in enumerate(self.sizes):
+            # Una hoja en blanco de su tamaño mientras llega la miniatura: así la lista mide bien cada una desde el principio.
+            if size not in sheets:
+                sheets[size] = QIcon(_blank_sheet(*size))
+            self.thumbnails.addItem(QListWidgetItem(sheets[size], str(number + 1)))
         self.thumbnails.blockSignals(False)
         QTimer.singleShot(0, self._request_visible_thumbnails)
 
@@ -676,12 +689,31 @@ class PdfViewer(QMainWindow):
     def _fill_sign_menu(self) -> None:
         self.sign_menu.clear()
         for path in signatures.list_signatures(self.signatures_folder):
-            image = QImage(path)
-            action = self.sign_menu.addAction(signatures.checkered(image, QSize(96, 40)), signatures.display_name(path))
-            action.triggered.connect(lambda _checked=False, chosen=path: self.start_placing(chosen))
+            self.sign_menu.addAction(self._signature_action(path))
         if self.sign_menu.actions():
             self.sign_menu.addSeparator()
         self.sign_menu.addAction(tr("Mis firmas…"), self.manage_signatures)
+
+    def _signature_action(self, path: str) -> QWidgetAction:
+        """Una firma del menú, con su imagen grande: los iconos de un menú se dibujan a 16 píxeles y ahí no se distingue ninguna."""
+        action = QWidgetAction(self.sign_menu)
+        action.setText(signatures.display_name(path))
+        button = QToolButton()
+        button.setIcon(signatures.checkered(QImage(path), SIGNATURE_PREVIEW))
+        button.setIconSize(SIGNATURE_PREVIEW)
+        button.setText(signatures.display_name(path))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setAutoRaise(True)  # se resalta al pasar por encima, como una opción del menú
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        def chosen() -> None:
+            self.sign_menu.close()
+            self.start_placing(path)
+
+        button.clicked.connect(chosen)
+        action.setDefaultWidget(button)
+        action.triggered.connect(chosen)  # con el teclado: Intro sobre ella
+        return action
 
     def manage_signatures(self) -> None:
         dialog = signatures.SignaturesDialog(self.signatures_folder, self)
@@ -837,6 +869,16 @@ class PdfViewer(QMainWindow):
                 return
         self._close_document()
         super().closeEvent(event)
+
+
+def _blank_sheet(width: float, height: float):
+    """Una hoja en blanco con la forma de la página, del tamaño de las miniaturas."""
+    from PySide6.QtGui import QPixmap
+
+    longest = max(width, height, 1)
+    image = QImage(max(1, round(THUMB * width / longest)), max(1, round(THUMB * height / longest)), QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    return QPixmapFrom(image)
 
 
 def QPixmapFrom(image: QImage):  # noqa: N802 - como QPixmap.fromImage, pero con el borde de una hoja

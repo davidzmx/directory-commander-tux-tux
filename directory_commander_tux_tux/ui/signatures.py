@@ -153,7 +153,7 @@ class SignaturesDialog(QDialog):
         self.clear_background = QCheckBox(tr("Quitar el fondo claro al añadir (para la foto o el escaneo de una firma en papel)"))
         self.clear_background.setChecked(True)
         add = QPushButton(tr("Añadir…"))
-        add.clicked.connect(self.add)
+        add.clicked.connect(lambda: self.add())  # `clicked` manda si está pulsado: llegaría como `source`
         self.rename_button = QPushButton(tr("Renombrar…"))
         self.rename_button.clicked.connect(self.rename)
         self.delete_button = QPushButton(tr("Borrar"))

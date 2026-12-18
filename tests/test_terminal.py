@@ -2206,6 +2206,32 @@ def test_programs_started_by_the_packaged_program_do_not_get_its_libraries():
     assert env == {"LD_LIBRARY_PATH": "/del/usuario"}
 
 
+def test_programs_started_by_the_packaged_program_do_not_get_its_qt():
+    """Con las rutas al Qt del paquete, otro programa con otro Qt (la terminal de KDE, o este mismo desde su código) no arrancaba."""
+    from directory_commander_tux_tux.core.pty_session import forget_bundled_qt_paths
+
+    env = {"QT_PLUGIN_PATH": "/opt/programa/_internal/PySide6/Qt/plugins", "QML2_IMPORT_PATH": "/opt/programa/qml", "A": "b"}
+    forget_bundled_qt_paths(env, True)
+    assert env == {"A": "b"}
+    env = {"QT_PLUGIN_PATH": "/del/usuario"}
+    forget_bundled_qt_paths(env, False)  # desde el código: es la del usuario y se queda
+    assert env == {"QT_PLUGIN_PATH": "/del/usuario"}
+
+
+def test_the_program_keeps_its_plugins_after_forgetting_the_variables(qapp_offscreen, monkeypatch):
+    """Las rutas se fijan en la aplicación antes de quitarlas del entorno: lo que cargue después, como los formatos de imagen, las sigue."""
+    from PySide6.QtCore import QCoreApplication
+
+    from directory_commander_tux_tux.core.pty_session import forget_bundled_qt_paths
+
+    app = QCoreApplication.instance()
+    paths = app.libraryPaths()
+    monkeypatch.setitem(os.environ, "QT_PLUGIN_PATH", "/ruta/del/paquete")
+    app.setLibraryPaths(paths)
+    forget_bundled_qt_paths(os.environ, True)
+    assert "QT_PLUGIN_PATH" not in os.environ and app.libraryPaths() == paths
+
+
 # ------------------------------------------------------------------ paneles solo de terminal
 def only_terminal(window, side: int) -> None:
     """Con el botón de la barra del panel, como lo haría el usuario."""

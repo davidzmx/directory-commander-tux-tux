@@ -12,7 +12,7 @@ from . import APP_ID, APP_NAME, __version__
 from .core import default_manager, i18n
 from .core.config import Config, is_portable
 from .core.i18n import tr
-from .core.pty_session import restore_library_path
+from .core.pty_session import forget_bundled_qt_paths, restore_library_path
 
 
 def _choose_language(config: Config) -> None:
@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.single_instance import PathServer, send_to_running, server_name
 
     app = QApplication([sys.argv[0]] + qt_args)
+    app.setLibraryPaths(app.libraryPaths())  # fijadas ya: lo que cargue después no depende del entorno
+    forget_bundled_qt_paths()
     app.setApplicationName(APP_ID)
     app.setApplicationDisplayName(APP_NAME)
     app.setApplicationVersion(__version__)

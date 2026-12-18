@@ -27,6 +27,20 @@ def restore_library_path(environ=os.environ, frozen: bool = bool(getattr(sys, "f
         environ.pop("LD_LIBRARY_PATH", None)
 
 
+# Las que pone PyInstaller al arrancar el ejecutable empaquetado, para que su Qt encuentre sus complementos y sus módulos QML.
+BUNDLE_QT_VARIABLES = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH")
+
+
+def forget_bundled_qt_paths(environ=os.environ, frozen: bool = bool(getattr(sys, "frozen", False))) -> None:
+    """Quita las rutas al Qt del paquete del entorno, para que no las hereden los programas que se lancen: uno que use otro Qt, como la
+    terminal de KDE, un comparador o este mismo programa ejecutado desde su código, cargaría complementos de otra versión y no arrancaría.
+    Se llama con la aplicación ya creada y sus rutas fijadas, así que este programa no las necesita ya. Sin empaquetar no se toca nada:
+    lo que haya puesto el usuario sigue llegando a lo que lance."""
+    if frozen:
+        for name in BUNDLE_QT_VARIABLES:
+            environ.pop(name, None)
+
+
 def shell_environment(environ=os.environ, extra: dict[str, str] | None = None) -> dict[str, str]:
     """El entorno del intérprete."""
     env = dict(environ)
