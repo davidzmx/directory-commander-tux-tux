@@ -9,7 +9,7 @@ from PySide6.QtCore import QAbstractTableModel, QBuffer, QFileInfo, QIODevice, Q
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileIconProvider
 
-from ..core import ai_metadata, archive, file_metadata, fsops, git_tools, media_info, remote, windows_shell
+from ..core import ai_metadata, archive, file_metadata, fsops, git_tools, media_info, qbittorrent, remote, windows_shell
 from ..core.drives import DRIVE_GROUPS
 from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_results, list_dir, matches_content_type, matches_filter,
                             sort_entries)
@@ -21,6 +21,7 @@ from ..core.i18n import tr
 EntryRole = Qt.ItemDataRole.UserRole + 1
 GenerationRole = Qt.ItemDataRole.UserRole + 2  # (prompt, workflow, programa) de una imagen o un vídeo generado con IA, o None
 GitRole = Qt.ItemDataRole.UserRole + 3  # (estado de git, si es el de lo que contiene una carpeta), o None
+TorrentRole = Qt.ItemDataRole.UserRole + 4  # TorrentStatus de qBittorrent para el archivo o carpeta, o None
 COLUMNS = (("name", tr("Nombre")), ("size", tr("Tamaño")), ("type", tr("Tipo")), ("modified", tr("Modificación")), ("attrs", tr("Atrib")),
            ("free", tr("Espacio Libre")), ("used", tr("Porcentaje Usado")), ("filesystem", tr("Sistema de Archivos")), ("location", tr("Ubicación")),
            *((key, tr(label)) for key, label in file_metadata.COLUMNS))
@@ -82,6 +83,20 @@ def generation_text(marks) -> str:
     carries = tr("prompt y workflow") if has_prompt and workflow else tr("prompt") if has_prompt else tr("workflow")
     text = tr("Generada con IA ({tool}): lleva {carries}", tool=tool, carries=carries) if tool else tr("Generada con IA: lleva {carries}", carries=carries)
     return text + ("\n" + tr("Modelo: {model}", model=model) if model else "")
+
+
+def torrent_text(status: qbittorrent.TorrentStatus | None) -> str:
+    """Descripción emergente de una marca de qBittorrent."""
+    if status is None:
+        return ""
+    if status.completed:
+        state = tr("Completado (pausado)") if status.paused else tr("Completado")
+    else:
+        pct = int(round(max(0.0, min(1.0, status.progress)) * 100))
+        state = tr("Incompleto ({pct} %, pausado)", pct=pct) if status.paused else tr("Descargando ({pct} %)", pct=pct)
+    if status.name:
+        return tr("qBittorrent: {state} — {name}", state=state, name=status.name)
+    return tr("qBittorrent: {state}", state=state)
 
 
 def decorate_video(image: QImage, duration: float, frames: int) -> QImage:
@@ -291,6 +306,9 @@ class FileModel(QAbstractTableModel):
         self.generation_marks = False  # se muestran con su botón de la barra
         self.git_marks = True
         self._git_states: tuple = ({}, {}, ())  # archivos, carpetas con cambios dentro, carpetas ignoradas
+        self.torrent_marks = False
+        self.torrent_mark_kinds = "completed"  # completed o both
+        self._torrent_states: dict[str, qbittorrent.TorrentStatus] = {}
         self.generation_kinds = "both"  # both, prompt o workflow
         self.reloading = False
         self._own_icons_pending: set[tuple] = set()
@@ -502,6 +520,8 @@ class FileModel(QAbstractTableModel):
                     continue
                 if "ai" in self._content_types and not self.has_ai_tags(entry):
                     continue
+                if "torrent_complete" in self._content_types and not self.is_torrent_completed(entry):
+                    continue
                 entry.depth = depth
                 rows.append(entry)
                 if entry.path in self._expanded:
@@ -691,6 +711,8 @@ class FileModel(QAbstractTableModel):
             return self._shown_marks(self._generation_mark(entry))
         if role == GitRole and column == "name":
             return self.git_state(entry)
+        if role == TorrentRole and column == "name":
+            return self.shown_torrent_state(entry)
         if role == Qt.ItemDataRole.DecorationRole and column == "name":
             icon = self._decoration(entry)
             # Cortado (Ctrl+X): el icono atenuado, como en otros exploradores, hasta que se pega o se copia otra cosa.
@@ -706,7 +728,13 @@ class FileModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             if column == "name":
                 marks = self._generated.get((entry.path, entry.mtime)) if self.generation_marks else None
-                return entry.path + ("\n" + generation_text(marks) if marks else "")
+                t_state = self.shown_torrent_state(entry)
+                extra = []
+                if marks:
+                    extra.append(generation_text(marks))
+                if t_state is not None:
+                    extra.append(torrent_text(t_state))
+                return entry.path + ("\n" + "\n".join(extra) if extra else "")
             if column == "used" and entry.used_fraction is not None:
                 return tr("{value:.1f} % usado", value=entry.used_fraction * 100)
         return None
@@ -981,6 +1009,44 @@ class FileModel(QAbstractTableModel):
             self.git_marks = enabled
             if self.rowCount():
                 self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0), [GitRole, Qt.ItemDataRole.ForegroundRole])
+
+    def set_torrent_states(self, states: dict[str, qbittorrent.TorrentStatus] | None) -> None:
+        states = states or {}
+        if states == self._torrent_states:
+            return
+        self._torrent_states = states
+        if "torrent_complete" in self._content_types:
+            self._rebuild()
+        elif self.rowCount():
+            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0), [TorrentRole])
+
+    def set_torrent_marks(self, enabled: bool, kinds: str = "completed") -> None:
+        if (enabled, kinds) != (self.torrent_marks, self.torrent_mark_kinds):
+            self.torrent_marks, self.torrent_mark_kinds = enabled, kinds
+            if self.rowCount():
+                self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0), [TorrentRole])
+
+    def torrent_state(self, entry: Entry) -> qbittorrent.TorrentStatus | None:
+        """Estado de qBittorrent del archivo o carpeta, independientemente de si se muestran las marcas."""
+        if entry.is_group or entry.in_archive or remote.is_remote(entry.path) or not self._torrent_states:
+            return None
+        return self._torrent_states.get(qbittorrent.norm_path(entry.path))
+
+    def shown_torrent_state(self, entry: Entry) -> qbittorrent.TorrentStatus | None:
+        """El estado de qBittorrent que se debe pintar como marca según la configuración."""
+        if not self.torrent_marks:
+            return None
+        status = self.torrent_state(entry)
+        if status is None:
+            return None
+        if not status.completed and self.torrent_mark_kinds != "both":
+            return None
+        return status
+
+    def is_torrent_completed(self, entry: Entry) -> bool:
+        """Indica si una entrada (archivo o carpeta de torrent) está completada en qBittorrent."""
+        status = self.torrent_state(entry)
+        return bool(status and status.completed)
 
     def _shown_marks(self, marks):
         """Las marcas que se han elegido mostrar: las dos, solo la del prompt o solo la del flujo."""

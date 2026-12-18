@@ -370,18 +370,20 @@ CONTENT_TYPES = {
     "archives": (tr("Comprimidos"), {"zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "jar", "cbz"}),
     "code": (tr("Código"), {"py", "js", "ts", "c", "h", "cpp", "hpp", "rs", "go", "java", "cs", "sh", "html", "css", "json", "xml", "yml", "yaml", "toml"}),
     "ai": (tr("Con etiquetas de IA"), {"png", "webp", "jpg", "jpeg", "mp4", "webm", "mkv", "mov"}),
+    "torrent_complete": (tr("Torrents completos"), None),
 }
 
 
 def matches_content_type(entry: Entry, content_types) -> bool:
     """Basta con ser de uno de los tipos. Las carpetas siempre pasan: ocultarlas impediría navegar."""
     groups = [CONTENT_TYPES[key] for key in ((content_types,) if isinstance(content_types, str) else content_types) if key in CONTENT_TYPES]
-    if not groups or entry.is_dir:
+    ext_groups = [(name, extensions) for name, extensions in groups if extensions is not None]
+    if not ext_groups or entry.is_dir:
         return True
     ext = entry.extension
     if not ext and sys.platform != "win32" and _is_text_file(entry.path, entry.mtime):
         ext = "txt"
-    return any(ext in extensions for _name, extensions in groups)
+    return any(ext in extensions for _name, extensions in ext_groups)
 
 
 def format_size(size: int) -> str:

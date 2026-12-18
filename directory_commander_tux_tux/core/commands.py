@@ -24,7 +24,7 @@ KNOWN_ARGS: dict[str, set[str]] = {
     "createfile": {"NAME"},
     "rename": {"ADVANCED", "SIMPLE", "PRESET"},
     "select": {"ALL", "NONE", "INVERT", "PATTERN", "SOURCETODEST", "DESTTOSOURCE", "DESELECTNOMATCH", "RESELECT",
-               "SIMILAR", "TOCHECKS", "FROMCHECKS"},
+               "SIMILAR", "TOCHECKS", "FROMCHECKS", "TORRENT"},
     "clipboard": {"COPY", "CUT", "PASTE", "COPYNAMES", "COPYPATH"},
     "getsizes": {"HASH"},
     "compare": {"FILES"},

@@ -267,7 +267,7 @@ def kind_matches(test: dict, item: Item) -> bool:
         return item.is_dir
     if kind == "type":
         group = CONTENT_TYPES.get(test.get("content_type"))
-        return not item.is_dir and (group is None or os.path.splitext(item.name)[1][1:].lower() in group[1])
+        return not item.is_dir and (group is None or group[1] is None or os.path.splitext(item.name)[1][1:].lower() in group[1])
     return True
 
 
@@ -549,7 +549,7 @@ def _kind_tests(test: dict) -> list[str]:
         return ["-type", "d"]
     if kind == "type":
         group = CONTENT_TYPES.get(test.get("content_type"))
-        if group is not None:
+        if group is not None and group[1] is not None:
             options = [token for extension in sorted(group[1]) for token in ("-o", "-iname", f"*.{extension}")][1:]
             return ["!", "-type", "d", "(", *options, ")"]
     return []

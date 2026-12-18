@@ -20,9 +20,9 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
 from .. import APP_NAME, REPO_URL, __version__
 from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_names, tab_settings, windows_shell
 from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
-                           VIDEO_THUMBNAILS, Config, clamp_setting)
+                           TORRENT_MARK_KINDS, VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
-from ..core import media_info
+from ..core import media_info, pdf_sign
 from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, entry_from_path, format_size, format_time, has_computer_view, is_results, results_exist, results_name, results_path,
                             location_label)
@@ -105,6 +105,7 @@ MENU_ITEMS = [
     (N_("&Editar"), N_("Recuperar la selección anterior"), "reselect", None, "Select RESELECT", True),
     (N_("&Editar"), N_("Seleccionar lo que también está en destino"), None, None, "Select SOURCETODEST=in", True),
     (N_("&Editar"), N_("Seleccionar lo que falta en destino"), None, None, "Select SOURCETODEST=notin", True),
+    (N_("&Editar"), N_("Seleccionar torrents completados"), "torrentmarks", None, "Select TORRENT=complete", True),
     (N_("&Ver"), N_("Lista"), "listmode", "Ctrl+1", "Set VIEW=List", False),
     (N_("&Ver"), N_("Detalles"), "detailsmode", "Ctrl+2", "Set VIEW=Details", False),
     (N_("&Ver"), N_("Iconos pequeños"), "smallicons", "Ctrl+3", "Set VIEW=SmallIcons", False),
@@ -131,9 +132,11 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Mostrar ocultos en el árbol"), "treehidden", None, "Set TREEHIDDEN=Toggle", False),
     (N_("&Ver"), N_("Filtrar…"), "filter", "Ctrl+F", "Set FILTER=Show", False),
     (N_("&Ver"), N_("Marcas de IA"), "aimarks", None, "Set GENERATIONMARKS=Toggle", False),
+    (N_("&Ver"), N_("Marcas de qBittorrent"), "torrentmarks", None, "Set TORRENTMARKS=Toggle", False),
     (N_("&Ver"), N_("Abrir vídeos con el visor interno"), "openvideos", None, "Set OPENVIDEOS=Toggle", False),
     (N_("&Ver"), N_("Abrir imágenes con el visor interno"), "openimages", None, "Set OPENIMAGES=Toggle", False),
     (N_("&Ver"), N_("Abrir el audio con el editor interno"), "openaudio", None, "Set OPENAUDIO=Toggle", False),
+    (N_("&Ver"), N_("Abrir los PDF con el visor interno"), "openpdf", None, "Set OPENPDF=Toggle", False),
     (N_("&Ver"), N_("Líneas entre filas"), None, None, "Set GRIDLINESH=Toggle", False),
     (N_("&Ver"), N_("Seleccionar la fila completa"), None, None, "Set FULLROWSELECT=Toggle", False),
     (N_("&Ver"), N_("Fechas relativas"), None, None, "Set FRIENDLYDATES=normal", False),
@@ -1883,6 +1886,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set HIDDEN=Toggle": lambda: bool(self.config.get("show_hidden", False)),
             "Set TREEHIDDEN=Toggle": self._tree_shows_hidden,
             "Set GENERATIONMARKS=Toggle": lambda: self.config.get("show_generation_marks") is True,
+            "Set TORRENTMARKS=Toggle": lambda: self.config.get("show_torrent_marks") is True,
             "Set OPENVIDEOS=Toggle": lambda: self.config.get("open_videos", "viewer") == "viewer",
             "Set OPENVIDEOS=viewer": lambda: self.config.get("open_videos", "viewer") == "viewer",
             "Set OPENVIDEOS=system": lambda: self.config.get("open_videos", "viewer") == "system",
@@ -1890,6 +1894,9 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set OPENAUDIO=Toggle": lambda: self.config.get("open_audio", "viewer") == "viewer",
             "Set OPENAUDIO=viewer": lambda: self.config.get("open_audio", "viewer") == "viewer",
             "Set OPENAUDIO=system": lambda: self.config.get("open_audio", "viewer") == "system",
+            "Set OPENPDF=Toggle": lambda: self.config.get("open_pdf", "viewer") == "viewer",
+            "Set OPENPDF=viewer": lambda: self.config.get("open_pdf", "viewer") == "viewer",
+            "Set OPENPDF=system": lambda: self.config.get("open_pdf", "viewer") == "system",
             "Set OPENIMAGES=viewer": lambda: self.config.get("open_images", "viewer") == "viewer",
             "Set OPENIMAGES=system": lambda: self.config.get("open_images", "viewer") == "system",
             "Set GRIDLINESH=Toggle": lambda: self.source.grid_lines,
@@ -2449,7 +2456,10 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.location.apply_icons()
 
     def _content_type_chosen(self) -> None:
-        self.source.model.set_content_types(self.content_box.checked_keys())
+        keys = self.content_box.checked_keys()
+        self.source.model.set_content_types(keys)
+        if "torrent_complete" in keys:
+            self.source._read_torrent_states(force=True)
         self.source._update_status()
 
     def create_view(self) -> FileView:
@@ -2912,6 +2922,12 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.folder_views = self.config.setdefault_dict("folder_views") if self.config.get("remember_folder_views") is not False else None
         view.folder_type_formats = self.config.setdefault_dict("folder_type_formats") if self.config.get("folder_type_formats_on") is not False else None
         view.set_git_marks(self.config.get("git_marks") is not False, self.config.get("git_program", ""))
+        tkinds = self.config.get("torrent_mark_kinds", "completed")
+        view.set_torrent_marks(
+            self.config.get("show_torrent_marks") is True,
+            tkinds if tkinds in TORRENT_MARK_KINDS else "completed",
+            str(self.config.get("qbittorrent_dir", "") or ""),
+        )
 
     def _apply_hover_animation(self, view) -> None:
         """Si los GIF se mueven en la vista previa al pasar el ratón, y cuánta memoria pueden usar."""
@@ -3662,6 +3678,13 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.model.set_checked([e.path for e in view.selected_entries()])
         elif cmd.has("FROMCHECKS"):
             view.select_paths(sorted(view.model.checked))
+        elif cmd.has("TORRENT") or "TORRENT" in cmd.values:
+            mode = cmd.get("TORRENT", "complete")
+            count = view.select_torrent(mode)
+            self.statusBar().showMessage(
+                tr("Torrents seleccionados: {count}", count=count) if count else tr("No hay torrents coincidentes en esta carpeta"),
+                3000,
+            )
         elif any(k in cmd.values or cmd.has(k) for k in ("SOURCETODEST", "DESTTOSOURCE")):
             self._select_between(cmd)
         else:
@@ -3694,6 +3717,8 @@ class MainWindow(ExtraCommands, QMainWindow):
             if key not in CONTENT_TYPES:
                 raise ValueError(tr("Tipo de contenido desconocido: {value}", value=key))
         self.source.model.set_content_types(keys)
+        if "torrent_complete" in keys:
+            self.source._read_torrent_states(force=True)
         self.source._update_status()
         self.content_box.set_checked_keys(keys)
 
@@ -5348,6 +5373,10 @@ class MainWindow(ExtraCommands, QMainWindow):
         if is_json(entry.name) and archive.split_archive_path(entry.path) is None and (internal or self.config.get("open_json", "viewer") == "viewer"):
             if self.open_json_viewer(entry.path):
                 return
+        pdf = entry.extension == "pdf" and pdf_sign.available() and (internal or self.config.get("open_pdf", "viewer") == "viewer")
+        if pdf and archive.split_archive_path(entry.path) is None:
+            self.open_pdf_viewer(entry.path)
+            return
         image = entry.extension in IMAGE_EXTENSIONS and (internal or self.config.get("open_images", "viewer") == "viewer")
         video = entry.extension in VIDEO_EXTENSIONS and (internal or self.config.get("open_videos", "viewer") == "viewer")
         audio = entry.extension in AUDIO_EXTENSIONS and (internal or self.config.get("open_audio", "viewer") == "viewer")
@@ -5368,7 +5397,9 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._temp_dirs.append(temp)
 
         def opened(created: list[str]) -> None:
-            if created and kind:
+            if created and pdf:
+                self.open_pdf_viewer(created[0])  # al firmar, se guarda fuera de la carpeta temporal
+            elif created and kind:
                 self._show_in_viewer(created[:1], 0, kind, None)
             elif created:
                 open_externally(created[0])
@@ -5397,6 +5428,30 @@ class MainWindow(ExtraCommands, QMainWindow):
             return
         editor.setWindowFlag(Qt.WindowType.Window)
         editor.show()
+
+    def open_pdf_viewer(self, path: str, sign: bool = False) -> bool:
+        """En su ventana; si ya está abierto, se trae al frente. Con `sign`, se empieza a firmar."""
+        from .pdf_viewer import PdfViewer
+        from .signatures import folder_of
+
+        for viewer in self.findChildren(PdfViewer):
+            if os.path.normcase(viewer.path) == os.path.normcase(os.path.normpath(path)):
+                viewer.showNormal()
+                viewer.raise_()
+                viewer.activateWindow()
+                if sign:
+                    viewer.start_signing()
+                return True
+        try:
+            viewer = PdfViewer(path, folder_of(self.config.directory), self)
+        except OSError as exc:
+            self._report(tr("No se pudo abrir {name}: {exc}", name=os.path.basename(path), exc=exc))
+            return False
+        viewer.setWindowFlag(Qt.WindowType.Window)
+        viewer.show()
+        if sign:
+            viewer.start_signing()
+        return True
 
     def open_json_viewer(self, path: str) -> bool:
         """En su ventana. Un archivo que no es un JSON válido se abre con su programa, que dirá dónde falla."""
@@ -5515,6 +5570,9 @@ class MainWindow(ExtraCommands, QMainWindow):
             menu.addAction(themed("rename"), tr("Editar Markdown"), lambda: self.open_markdown_editor(entries[0].path))
         if len(entries) == 1 and local and is_json(entries[0].name):
             menu.addAction(themed("show"), tr("Ver JSON"), lambda: self.open_json_viewer(entries[0].path))
+        if len(entries) == 1 and local and entries[0].extension == "pdf" and pdf_sign.available() and archive.split_archive_path(entries[0].path) is None:
+            menu.addAction(themed("openpdf"), tr("Abrir en el visor de PDF"), lambda: self.open_pdf_viewer(entries[0].path))
+            menu.addAction(themed("sign"), tr("Firmar PDF…"), lambda: self.open_pdf_viewer(entries[0].path, sign=True))
         if len(entries) == 1 and archive.is_archive_file(entries[0].path):
             menu.addAction(themed("folder"), tr(context_menu.BROWSE_ARCHIVE), lambda: view.navigate(entries[0].path))
         if folders:

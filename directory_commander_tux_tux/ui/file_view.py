@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QApplication,
                                QStyleOptionViewItem, QStyledItemDelegate, QTableView, QToolButton, QToolTip, QVBoxLayout,
                                QWidget)
 
-from ..core import archive, folder_formats, fsops, git_tools, remote
+from ..core import archive, folder_formats, fsops, git_tools, qbittorrent, remote
 from ..core.config import THUMB_SIZES
 from ..core.bar_buttons import PATH
 from ..core.drives import list_drives
@@ -28,7 +28,7 @@ from .background import run_bg
 from .drag_drop import DropDecider, accept_drop, show_operation, start_drag
 from .hover_card import HoverCard
 from .icons import pixmap, themed
-from .model import COLUMNS, EntryRole, FileModel, GenerationRole, GitRole, folder_icon
+from .model import COLUMNS, EntryRole, FileModel, GenerationRole, GitRole, TorrentRole, folder_icon, torrent_text
 from ..core.i18n import N_, tr
 
 COLUMN_INDEX = {key: index for index, (key, _label) in enumerate(COLUMNS)}
@@ -190,7 +190,9 @@ def reserved_badges(index) -> list[tuple[str, str]]:
     if entry is None or not getattr(model, "may_have_generation_marks", lambda _entry: False)(entry):
         return row_badges(index)
     kinds = model.generation_kinds
-    return generation_badges((kinds != "workflow", kinds != "prompt", "")) + git_badges(index.data(GitRole))
+    return (generation_badges((kinds != "workflow", kinds != "prompt", ""))
+            + git_badges(index.data(GitRole))
+            + torrent_badges(index.data(TorrentRole)))
 
 
 def generation_badges(marks, long: bool = False) -> list[tuple[str, str]]:
@@ -250,9 +252,23 @@ def git_badges(state) -> list[tuple[str, str]]:
     return [("•" if state[1] else letter, color)]
 
 
+TORRENT_DONE_COLOR = "#2ea043"
+TORRENT_DOWN_COLOR = "#3b82c4"
+
+
+def torrent_badges(status, long: bool = False) -> list[tuple[str, str]]:
+    """Marca de qBittorrent: verde si está completado, azul si está en descarga."""
+    if status is None:
+        return []
+    if status.completed:
+        return [(tr("Completo") if long else "✓", TORRENT_DONE_COLOR)]
+    pct = int(round(max(0.0, min(1.0, status.progress)) * 100))
+    return [(f"{pct}%" if long else "↓", TORRENT_DOWN_COLOR)]
+
+
 def row_badges(index) -> list[tuple[str, str]]:
-    """Las marcas cortas de una fila: las de IA y la de git."""
-    return generation_badges(index.data(GenerationRole)) + git_badges(index.data(GitRole))
+    """Las marcas cortas de una fila: las de IA, git y qBittorrent."""
+    return generation_badges(index.data(GenerationRole)) + git_badges(index.data(GitRole)) + torrent_badges(index.data(TorrentRole))
 
 
 _GIT_MEANINGS = {"M": N_("Modificado"), "A": N_("Añadido"), "R": N_("Renombrado"), "D": N_("Borrado"), "?": N_("Sin seguimiento: nuevo, git aún no lo guarda"),
@@ -260,13 +276,16 @@ _GIT_MEANINGS = {"M": N_("Modificado"), "A": N_("Añadido"), "R": N_("Renombrado
 
 
 def badge_meanings(index) -> list[str]:
-    """Qué significa cada marca de la fila, en el mismo orden en que se pintan. Solo las de git lo dicen: las de IA, vacío."""
+    """Qué significa cada marca de la fila, en el mismo orden en que se pintan."""
     marks = index.data(GenerationRole)
-    found = [""] * (bool(marks and marks[0]) + bool(marks and marks[1]))
+    found = [""] * len(generation_badges(marks))
     state = index.data(GitRole)
     if state and state[0] in _GIT_MEANINGS:
         meaning = tr(_GIT_MEANINGS[state[0]])
         found.append(tr("Git: hay cambios dentro. El más importante: {meaning}", meaning=meaning) if state[1] else tr("Git: {meaning}", meaning=meaning))
+    t_state = index.data(TorrentRole)
+    if t_state is not None:
+        found.append(torrent_text(t_state))
     return found
 
 
@@ -290,7 +309,7 @@ def badge_meaning_at(view, row: int, point) -> str:
 
 
 def paint_generation_mark(painter, index, icon: QRect) -> list[QRectF]:
-    """Las marcas de IA en la esquina de arriba a la derecha de la miniatura o del icono grande, y la de git abajo a la izquierda."""
+    """Las marcas de IA en la esquina de arriba a la derecha, git abajo a la izquierda y qBittorrent abajo a la derecha."""
     font = _badge_font(painter.font(), min(12, icon.height() // 8))
     height = QFontMetrics(font).height() + 1
     places = []
@@ -301,6 +320,10 @@ def paint_generation_mark(painter, index, icon: QRect) -> list[QRectF]:
     git = git_badges(index.data(GitRole))
     if git:
         places += paint_badges(painter, git, font, icon.left() + 1, icon.bottom() - height, height)
+    torrent = torrent_badges(index.data(TorrentRole), icon.width() >= LONG_MARKS_FROM)
+    if torrent:
+        widths = _badge_widths(torrent, font)
+        places += paint_badges(painter, torrent, font, icon.right() - 1 - sum(widths) - 2 * (len(widths) - 1), icon.bottom() - height, height)
     return places
 
 
@@ -1845,6 +1868,7 @@ class FileView(QWidget):
         self._type_format_pending = False  # el tipo se sabe al leer la carpeta
         self._custom_widths = False  # los anchos se cambiaron a mano en esta carpeta: van en su formato
         self.git_program = ""  # el configurado; vacío, el que haya en el sistema
+        self.qbittorrent_dir = ""  # carpeta BT_backup / datos de qBittorrent; vacía, la predeterminada del sistema
         self._applying_folder_view = False
         self.setProperty("role", "single")
         self.setAcceptDrops(True)
@@ -2378,6 +2402,52 @@ class FileView(QWidget):
             self.model.set_git_marks(enabled)
             self._read_git_states()
 
+    # --- marcas de qBittorrent ---
+    def _read_torrent_states(self, force: bool = False) -> None:
+        """Lee en segundo plano el estado local de qBittorrent para los archivos de esta carpeta."""
+        path, custom_dir = self.path, self.qbittorrent_dir
+        needed = force or self.model.torrent_marks or "torrent_complete" in self.model.content_types
+        if (not needed or remote.is_remote(path) or path == COMPUTER_PATH or is_results(path)
+                or archive.split_archive_path(path) is not None):
+            self.model.set_torrent_states(None)
+            return
+
+        def work(_sink):
+            return qbittorrent.folder_states(path, custom_dir)
+
+        run_bg(work, lambda states: self.path == path and self.model.set_torrent_states(states), lambda _exc: None)
+
+    def set_torrent_marks(self, enabled: bool, kinds: str = "completed", data_dir: str = "") -> None:
+        changed_dir = data_dir != self.qbittorrent_dir
+        self.qbittorrent_dir = data_dir
+        if enabled != self.model.torrent_marks or kinds != self.model.torrent_mark_kinds or changed_dir:
+            self.model.set_torrent_marks(enabled, kinds)
+            self._read_torrent_states()
+
+    def select_torrent(self, mode: str = "complete") -> int:
+        """Selecciona los archivos/carpetas de torrent completados (o incompletos) en esta carpeta."""
+        path = self.path
+        if (not path or remote.is_remote(path) or path == COMPUTER_PATH or is_results(path)
+                or archive.split_archive_path(path) is not None):
+            return 0
+        # Leer en el momento por si las marcas estaban desactivadas o acaban de cambiar en disco.
+        states = qbittorrent.folder_states(path, self.qbittorrent_dir)
+        self.model.set_torrent_states(states)
+        want_complete = mode.lower() not in ("incomplete", "downloading")
+        want_paused = mode.lower() in ("complete_paused", "paused")
+        matched = []
+        for entry in self.model.entries:
+            st = self.model.torrent_state(entry)
+            if st is None:
+                continue
+            if want_paused:
+                if st.completed and st.paused:
+                    matched.append(entry.path)
+            elif st.completed == want_complete:
+                matched.append(entry.path)
+        self.select_paths(matched)
+        return len(matched)
+
     # --- formato de cada carpeta: vista, orden y columnas ---
     @staticmethod
     def _formattable(path: str) -> bool:
@@ -2902,6 +2972,7 @@ class FileView(QWidget):
             self._type_format_pending = False
             self._apply_type_format()
         self._read_git_states()
+        self._read_torrent_states()
         self._find_after_load()
         if self._focus_after_load:
             focus = os.path.normpath(self._focus_after_load)

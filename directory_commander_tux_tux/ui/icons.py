@@ -35,11 +35,15 @@ _SHAPES = {
                  '<rect x="3.800" y="3.800" width="7.400" height="8.400" fill="{a}" stroke="none"/>',
     "aimarks": '<path d="M3 4h8l10 10-7 7L3 11z"/><circle cx="7.500" cy="8.500" r="1.300"/>'
                '<path d="M18.500 1l1.200 2.800L22.500 5l-2.800 1.200L18.500 9l-1.200-2.800L14.500 5l2.800-1.200z" fill="{a}" stroke="{a}" stroke-width="1"/>',
+    "torrentmarks": '<path d="M12 3v10m0 0l-3.5-3.5M12 13l3.5-3.5M4 17v2a1 1 0 0 0 1 1h7"/>'
+                    '<path d="M14.5 18.5l2 2 4.5-5" stroke="{a}" stroke-width="2.2"/>',
     "openvideos": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M10 8.5v7l6-3.5z" fill="{a}"/>',
     "openaudio": '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5" fill="{a}"/>',
     "effects": '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2" fill="{a}"/><circle cx="9" cy="12" r="2" fill="{a}"/><circle cx="17" cy="18" r="2" fill="{a}"/>',
     "openaudiosystem": '<path d="M7 18V8l8-1.6v9.6"/><circle cx="4.8" cy="18" r="2.2"/><circle cx="12.8" cy="16" r="2.2"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
     "treehidden": '<path d="M2 12s4-6.500 10-6.500S22 12 22 12s-4 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="2.800" fill="{a}"/>',
+    "sign": '<path d="M3 20c2-1 3-4 5-4s1 3 3 3 2-3 4-3"/><path d="M14 11l6-6 2 2-6 6-3 1z" fill="{a}" stroke="{a}" stroke-width="1"/>',
+    "openpdf": '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/><path d="M9 13h7M9 16h7" stroke="{a}"/>',
     "openvideossystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M9 9.5v5l4.5-2.5z"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
     "openimages": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700" fill="{a}" stroke="none"/><path d="M4 18l6-5 3 3 3-3 4 4"/>',
     "openimagessystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700"/><path d="M4 18l5-4 2.5 2.5 2.5-2.5 3 4"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',

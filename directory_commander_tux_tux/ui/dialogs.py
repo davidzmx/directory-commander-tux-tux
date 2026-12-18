@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import bar_buttons, fsops, i18n, pane_colors, platform_utils, shells, styles
-from ..core.config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, clamp_setting, config_dir
+from ..core.config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, TORRENT_MARK_KINDS, clamp_setting, config_dir
 from ..core.exiftool import find_exiftool
 from ..core.media_info import find_tool
 from ..core.i18n import tr
@@ -173,6 +173,27 @@ class PreferencesDialog(QDialog):
         self.generation_kinds.setCurrentIndex(max(0, self.generation_kinds.findData(kinds if kinds in GENERATION_MARK_KINDS else "both")))
         self.generation_marks.toggled.connect(self.generation_kinds.setEnabled)
         self.generation_kinds.setEnabled(self.generation_marks.isChecked())
+        self.torrent_marks = QCheckBox(tr("Marcar descargas completadas de qBittorrent (archivos locales)"))
+        self.torrent_marks.setToolTip(tr("Lee los archivos locales de qBittorrent (BT_backup o torrents.db), sin WebUI; funciona con qBittorrent abierto o cerrado"))
+        self.torrent_marks.setChecked(config.get("show_torrent_marks") is True)
+        self.torrent_mark_kinds = QComboBox()
+        for label, value in ((tr("Solo completados (✓)"), "completed"), (tr("Completados (✓) y en descarga (↓)"), "both")):
+            self.torrent_mark_kinds.addItem(label, value)
+        tkinds = config.get("torrent_mark_kinds", "completed")
+        self.torrent_mark_kinds.setCurrentIndex(max(0, self.torrent_mark_kinds.findData(tkinds if tkinds in TORRENT_MARK_KINDS else "completed")))
+        self.qbittorrent_dir = QLineEdit(str(config.get("qbittorrent_dir", "") or ""))
+        self.qbittorrent_dir.setPlaceholderText(tr("Automática (carpeta predeterminada de qBittorrent)"))
+        self.qbittorrent_dir_btn = QPushButton(tr("Examinar…"))
+        self.qbittorrent_dir_btn.clicked.connect(self._pick_qbittorrent_dir)
+        self.qbittorrent_dir_row = QWidget()
+        qb_row = QHBoxLayout(self.qbittorrent_dir_row)
+        qb_row.setContentsMargins(0, 0, 0, 0)
+        qb_row.addWidget(self.qbittorrent_dir, 1)
+        qb_row.addWidget(self.qbittorrent_dir_btn)
+        self.torrent_marks.toggled.connect(self.torrent_mark_kinds.setEnabled)
+        self.torrent_marks.toggled.connect(self.qbittorrent_dir_row.setEnabled)
+        self.torrent_mark_kinds.setEnabled(self.torrent_marks.isChecked())
+        self.qbittorrent_dir_row.setEnabled(self.torrent_marks.isChecked())
         self.default_sort = QComboBox()
         for label, value in ((tr("Tipo"), "type"), (tr("Nombre"), "name"), (tr("Tamaño"), "size"), (tr("Fecha de modificación"), "modified")):
             self.default_sort.addItem(label, value)
@@ -257,6 +278,10 @@ class PreferencesDialog(QDialog):
         for label, value in ((tr("Editor de audio interno"), "viewer"), (tr("Aplicación predeterminada del sistema"), "system")):
             self.open_audio.addItem(label, value)
         self.open_audio.setCurrentIndex(max(0, self.open_audio.findData(config.get("open_audio", "viewer"))))
+        self.open_pdf = QComboBox()
+        for label, value in ((tr("Visor de PDF interno (permite firmarlos)"), "viewer"), (tr("Aplicación predeterminada del sistema"), "system")):
+            self.open_pdf.addItem(label, value)
+        self.open_pdf.setCurrentIndex(max(0, self.open_pdf.findData(config.get("open_pdf", "viewer"))))
         self.open_markdown = QComboBox()
         for label, value in ((tr("Editor interno, con el texto y cómo se ve"), "editor"), (tr("Aplicación predeterminada del sistema"), "system")):
             self.open_markdown.addItem(label, value)
@@ -376,6 +401,9 @@ class PreferencesDialog(QDialog):
         in_thumbnails.addRow(self.folder_previews)
         marks.addRow(self.generation_marks)  # las de git, en Integración con Git
         marks.addRow(tr("Cuáles:"), self.generation_kinds)
+        marks.addRow(self.torrent_marks)
+        marks.addRow(tr("Mostrar:"), self.torrent_mark_kinds)
+        marks.addRow(tr("Carpeta de qBittorrent:"), self.qbittorrent_dir_row)
         browsing.addRow(self.single_click)
         browsing.addRow(self.rename_stem)
         browsing.addRow(self.resort_on_change)
@@ -387,6 +415,7 @@ class PreferencesDialog(QDialog):
         opening.addRow(tr("Abrir las imágenes con:"), self.open_images)
         opening.addRow(tr("Abrir los vídeos con:"), self.open_videos)
         opening.addRow(tr("Abrir el audio con:"), self.open_audio)
+        opening.addRow(tr("Abrir los PDF con:"), self.open_pdf)
         opening.addRow(tr("Abrir los Markdown con:"), self.open_markdown)
         opening.addRow(tr("Abrir los JSON con:"), self.open_json)
         opening.addRow(tr("Abrir los comprimidos con:"), self.open_archives)
@@ -684,6 +713,11 @@ class PreferencesDialog(QDialog):
         if folder:
             self.exiftool_dir.setText(os.path.normpath(folder))
 
+    def _pick_qbittorrent_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, tr("Carpeta de datos de qBittorrent (BT_backup)"), self.qbittorrent_dir.text())
+        if folder:
+            self.qbittorrent_dir.setText(os.path.normpath(folder))
+
     def _show_pane_scheme(self) -> None:
         """Los colores de la combinación con el tema elegido aquí. Las que trae el programa no se cambian: se crea otra a partir de ellas."""
         base = theme.resolve(self.theme.currentData())
@@ -775,6 +809,9 @@ class PreferencesDialog(QDialog):
         config["folder_previews"] = self.folder_previews.isChecked()
         config["show_generation_marks"] = self.generation_marks.isChecked()
         config["generation_mark_kinds"] = self.generation_kinds.currentData()
+        config["show_torrent_marks"] = self.torrent_marks.isChecked()
+        config["torrent_mark_kinds"] = self.torrent_mark_kinds.currentData()
+        config["qbittorrent_dir"] = self.qbittorrent_dir.text().strip()
         config["remember_folder_views"] = self.remember_folder_views.isChecked()
         config["folder_type_formats_on"] = self.folder_type_formats.isChecked()
         config["default_sort"] = self.default_sort.currentData()
@@ -790,6 +827,7 @@ class PreferencesDialog(QDialog):
         config["open_images"] = self.open_images.currentData()
         config["open_videos"] = self.open_videos.currentData()
         config["open_audio"] = self.open_audio.currentData()
+        config["open_pdf"] = self.open_pdf.currentData()
         config["open_archives"] = self.open_archives.currentData()
         config["open_markdown"] = self.open_markdown.currentData()
         config["open_json"] = self.open_json.currentData()

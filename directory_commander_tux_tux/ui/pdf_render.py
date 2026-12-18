@@ -3,7 +3,6 @@
 PDFium no admite que dos hilos lo usen a la vez: todo pasa por un candado. Sin pypdfium2 instalado, los PDF siguen con su icono."""
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
@@ -15,7 +14,7 @@ except ImportError:  # un paquete hecho sin él, o una instalación a mano incom
 
 PDF_EXTENSIONS = {"pdf"}
 MAX_PDF_BYTES = 512 * 1024 * 1024  # de un comprimido o un servidor se lee a memoria: no algo enorme
-_lock = threading.Lock()
+from ..core.pdf_sign import lock as _lock  # el mismo que el visor y la firma: PDFium, de uno en uno
 
 
 def available() -> bool:

@@ -357,7 +357,7 @@ class _KindEditor(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.kind = _combo(KIND_NAMES)
-        self.content_type = _combo([(key, name) for key, (name, _extensions) in CONTENT_TYPES.items()])
+        self.content_type = _combo([(key, name) for key, (name, extensions) in CONTENT_TYPES.items() if extensions is not None])
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.kind)

@@ -71,6 +71,7 @@ OLD_TERMINAL_BUTTON = "Panel de terminal"
 COMPARE_COMMAND = "Compare FILES"
 FRAMES_TOGGLE_COMMAND = "Set PANEFRAMES=Toggle"
 GENERATION_MARKS_COMMAND = "Set GENERATIONMARKS=Toggle"
+TORRENT_MARKS_COMMAND = "Set TORRENTMARKS=Toggle"
 OPEN_VIDEOS_COMMAND = "Set OPENVIDEOS=Toggle"
 OPEN_IMAGES_COMMAND = "Set OPENIMAGES=Toggle"
 OPEN_AUDIO_COMMAND = "Set OPENAUDIO=Toggle"
@@ -202,6 +203,7 @@ HOVER_ANIMATION_MB = (8, 1024)  # mínimo y máximo de la memoria de cada animac
 HOVER_ANIMATIONS_KEPT = (0, 20)  # 0: no se recuerda ninguna
 VIDEO_THUMBNAILS = ("four", "one", "off")
 GENERATION_MARK_KINDS = ("both", "prompt", "workflow")
+TORRENT_MARK_KINDS = ("completed", "both")
 DEFAULT_SORTS = ("type", "name", "size", "modified")
 
 DEFAULTS: dict = {
@@ -226,6 +228,9 @@ DEFAULTS: dict = {
     "folder_previews": True,  # las carpetas, en las miniaturas, con las primeras imágenes de dentro
     "show_generation_marks": False,  # las marcas de prompt y workflow de las imágenes y vídeos generados con IA; se muestran con su botón
     "generation_mark_kinds": "both",  # cuáles: both, prompt o workflow
+    "show_torrent_marks": False,  # marcas de descargas de qBittorrent (archivos locales); desactivado de serie
+    "torrent_mark_kinds": "completed",  # cuáles: completed (solo completados) o both (completados y en descarga)
+    "qbittorrent_dir": "",  # carpeta BT_backup / datos de qBittorrent; vacía, la predeterminada del sistema
     "git_marks": True,  # en la lista, el estado de git de cada archivo y carpeta
     "default_sort": "type",  # con qué orden empieza cada pestaña: type, name, size o modified (las carpetas, siempre primero)
     "default_sort_reverse": False,
@@ -247,6 +252,7 @@ DEFAULTS: dict = {
     "open_archives": "system",
     "open_videos": "viewer",
     "open_audio": "viewer",  # el editor de audio, o la aplicación del sistema
+    "open_pdf": "viewer",  # el visor de PDF del programa (con el que también se firman), o la aplicación del sistema
     "open_json": "viewer",  # viewer: el visor de JSON del programa; system: la aplicación predeterminada
     "open_markdown": "editor",  # editor: el de doble vista del programa; system: la aplicación predeterminada
     "tree_level_colors": True,
