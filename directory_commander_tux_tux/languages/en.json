@@ -2568,6 +2568,10 @@
     "Borrar": "Delete",
     "Nombre de la firma:": "Signature name:",
     "Elegir la imagen de la firma": "Choose the signature image",
-    "¿Borrar la firma «{name}»?": "Delete the signature “{name}”?"
+    "¿Borrar la firma «{name}»?": "Delete the signature “{name}”?",
+    "Copiados {count} caracteres": "{count} characters copied",
+    "Este PDF no tiene texto que seleccionar: puede ser una imagen escaneada": "This PDF has no text to select: it may be a scanned image",
+    "Seleccionar texto: arrastrar sobre la página selecciona texto (Ctrl+4)": "Select text: dragging on the page selects text (Ctrl+4)",
+    "Mano: arrastrar mueve la página (Ctrl+1)": "Hand: dragging moves the page (Ctrl+1)"
   }
 }

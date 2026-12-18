@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import QEventLoop, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 pdfium = pytest.importorskip("pypdfium2")
 
@@ -14,6 +14,16 @@ from directory_commander_tux_tux.ui import signatures  # noqa: E402
 from directory_commander_tux_tux.ui.dialogs import PreferencesDialog  # noqa: E402
 from tests.test_pdf_sign import is_red, is_white, make_pdf, pixel  # noqa: E402
 from tests.test_ui import app, entry_from_path, tree, wait_until, window  # noqa: E402,F401 - fixtures
+
+
+@pytest.fixture(autouse=True)
+def select_text_tool():
+    """El visor recuerda en la sesión si se arrastra para seleccionar o con la mano: cada prueba empieza como de serie."""
+    from directory_commander_tux_tux.ui.pdf_viewer import PdfViewer
+
+    PdfViewer.last_tool = "select"
+    yield
+    PdfViewer.last_tool = "select"
 
 
 def run_events(milliseconds: int = 50) -> None:
@@ -118,7 +128,7 @@ def click_page(viewer, page, x, y, modifiers=Qt.KeyboardModifier.NoModifier):
 
 def test_the_viewer_shows_every_page_and_draws_them(viewer):
     assert viewer.sizes == [(400.0, 500.0), (400.0, 500.0), (400.0, 500.0)]  # la girada, como se ve
-    assert viewer.pages.maximum() == 3 and viewer.thumbnails.count() == 3
+    assert viewer.pages.maximum() == 3 and len(viewer.thumbnails.rects) == 3
     assert wait_until(lambda: (run_events(20), 0 in viewer.canvas._cache)[1])
     viewer.canvas.go_to(2)
     assert viewer.canvas.current_page() == 2
@@ -126,16 +136,6 @@ def test_the_viewer_shows_every_page_and_draws_them(viewer):
     assert abs(viewer.canvas.scale - 2 * 96 / 72) < 1e-6
     viewer.zoom_by(-1)
     assert viewer.zoom.currentData() == 150.0
-
-
-def test_page_thumbnails_are_big_from_the_start(viewer):
-    """Antes medía la primera sin imagen y todas se quedaban en una raya."""
-    from directory_commander_tux_tux.ui.pdf_viewer import THUMB
-
-    first = viewer.thumbnails.visualItemRect(viewer.thumbnails.item(0))
-    assert first.height() >= THUMB and first.width() >= THUMB * 400 / 500  # la hoja en blanco, con su forma, mientras llega
-    assert wait_until(lambda: (run_events(20), viewer.thumbnails.item(0).icon().availableSizes())[1])
-    assert viewer.thumbnails.visualItemRect(viewer.thumbnails.item(0)).height() >= THUMB
 
 
 def test_the_sign_menu_shows_each_signature_big_enough_to_tell_them_apart(viewer):
@@ -295,6 +295,233 @@ def test_closing_with_unsaved_signatures_asks(viewer, monkeypatch):
     assert not viewer.isVisible()
 
 
+@pytest.fixture
+def text_viewer(app, tmp_path):
+    """Un PDF con texto: «Hola mundo página N» y una segunda línea, en dos páginas, la segunda girada 90 grados."""
+    import pypdfium2 as pdfium
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QFont, QPageSize, QPdfWriter
+
+    from directory_commander_tux_tux.ui.pdf_viewer import PdfViewer
+
+    plain = tmp_path / "texto.pdf"
+    writer = QPdfWriter(str(plain))
+    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A5))
+    writer.setResolution(72)
+    painter = QPainter(writer)
+    painter.setFont(QFont("Sans", 16))
+    for number in range(2):
+        if number:
+            writer.newPage()
+        painter.drawText(QRectF(40, 60, 340, 30), f"Hola mundo página {number + 1}")
+        painter.drawText(QRectF(40, 110, 340, 30), "Segunda línea")
+    painter.end()
+    document = pdfium.PdfDocument(str(plain))
+    document[1].set_rotation(90)
+    rotated = tmp_path / "girado.pdf"
+    document.save(str(rotated))
+    document.close()
+    shown = PdfViewer(str(rotated), str(tmp_path / "firmas"))
+    shown.resize(900, 800)
+    shown.show()
+    run_events(100)
+    if not shown.char_count(0):
+        pytest.skip("sin fuentes para escribir texto en el PDF de prueba")
+    yield shown
+    shown.close()
+
+
+def drag_text(viewer, page, first, last):
+    """Arrastra con el ratón del carácter `first` al `last` de la página, y devuelve lo que se copia."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtWidgets import QApplication
+
+    boxes = viewer.char_boxes(page)
+    viewer.canvas.go_to(page)
+    run_events(30)
+    to_view = lambda point: viewer.canvas.to_view(page, QRectF(point, point)).topLeft().toPoint()  # noqa: E731
+    start, end = to_view(boxes[first].center()), to_view(boxes[last].center())
+    port = viewer.canvas.viewport()
+    QTest.mousePress(port, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(port, (start + end) / 2)
+    QTest.mouseMove(port, end)
+    QTest.mouseRelease(port, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+    QApplication.clipboard().clear()
+    viewer.copy_selection()
+    return QApplication.clipboard().text()
+
+
+def test_dragging_selects_text_and_copies_it(text_viewer):
+    assert drag_text(text_viewer, 0, 5, 9) == "mundo"
+    assert drag_text(text_viewer, 0, 9, 5) == "mundo"  # hacia atrás, igual
+    assert drag_text(text_viewer, 1, 5, 9) == "mundo"  # en la página girada, las posiciones también cuadran
+    assert drag_text(text_viewer, 0, 0, 27) == "Hola mundo página 1\nSegunda"  # varias líneas; el salto cuenta como dos caracteres
+    assert text_viewer.selection_rects(0) and len(text_viewer.selection_rects(0)) == 2  # un rectángulo por línea, no uno por letra
+
+
+def test_a_click_clears_and_select_all_spans_every_page(text_viewer):
+    from PySide6.QtWidgets import QApplication
+
+    drag_text(text_viewer, 0, 5, 9)
+    rect = text_viewer.canvas.page_rect(0)
+    QTest.mouseClick(text_viewer.canvas.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     QPoint(round(rect.right() - 5), round(rect.bottom() - 5)))
+    assert text_viewer.text_selection is None
+    text_viewer.canvas.setFocus()
+    QTest.keyClick(text_viewer.canvas, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)  # Ctrl+A en la página
+    assert [page for page, _first, _last in text_viewer.selected_ranges()] == [0, 1]
+    QApplication.clipboard().clear()
+    QTest.keyClick(text_viewer.canvas, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    copied = QApplication.clipboard().text()
+    assert copied.count("Hola mundo") == 2 and copied.count("Segunda línea") == 2
+
+
+def test_copy_shortcuts_belong_to_the_page_not_to_the_search_box(text_viewer):
+    """En el cuadro de buscar, Ctrl+A y Ctrl+C son suyos: seleccionan y copian lo escrito, no el PDF."""
+    text_viewer.find.setText("buscar esto")
+    text_viewer.find.setFocus()
+    QTest.keyClick(text_viewer.find, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert text_viewer.text_selection is None and text_viewer.find.selectedText() == "buscar esto"
+
+
+def test_a_pdf_without_text_has_nothing_to_select(viewer):
+    """Como una página escaneada: no falla, y dice por qué no se selecciona nada."""
+    viewer.select_all_text()
+    assert viewer.text_selection is None and "texto" in viewer.statusBar().currentMessage()
+    viewer.copy_selection()  # sin nada elegido, no hace nada
+    assert viewer.char_near(0, QPointF(10, 10)) is None
+
+
+def assert_thumbnails_fit(viewer):
+    """Cada miniatura entera dentro del panel, del ancho del panel, con la proporción de su página y sin pisar a la siguiente."""
+    from directory_commander_tux_tux.ui.pdf_thumbnails import MARGIN
+
+    strip = viewer.thumbnails
+    width = strip.viewport().width()
+    for number, rect in enumerate(strip.rects):
+        page_width, page_height = viewer.sizes[number]
+        assert rect.left() >= 0 and rect.right() < width, (number, rect, width)
+        assert rect.width() == max(60, width - 2 * MARGIN)
+        assert abs(rect.height() - rect.width() * page_height / page_width) <= 1
+        if number + 1 < len(strip.rects):
+            assert rect.bottom() + strip.label_height() < strip.rects[number + 1].top()
+
+
+def test_thumbnails_fill_the_panel_while_it_is_resized(viewer):
+    """Como en Okular: una columna, del ancho del panel. Se mide en el mismo cambio de tamaño, también al arrastrar su borde poco a poco."""
+    assert viewer.sizes[2] == (400.0, 500.0) or viewer.sizes[2] != viewer.sizes[0]
+    for width in (420, 300, *range(300, 180, -7), 520, 150):
+        viewer.resizeDocks([viewer.thumbnails_dock], [width], Qt.Orientation.Horizontal)
+        QApplication.processEvents()
+        assert_thumbnails_fit(viewer)
+    strip = viewer.thumbnails
+    assert wait_until(lambda: (run_events(20), 0 in strip.images and abs(strip.images[0][0] - strip.scale_for(0)) < 1e-6)[1])
+
+
+def test_a_thumbnail_of_another_width_is_ignored_and_few_are_kept(viewer):
+    from directory_commander_tux_tux.ui import pdf_thumbnails
+
+    strip = viewer.thumbnails
+    stale = QImage(5, 5, QImage.Format.Format_RGB32)
+    strip.take_render(0, strip.scale_for(0) * 2, stale)
+    assert strip.images.get(0, (0, None))[1] is not stale  # de antes de cambiar el ancho: llegaría tarde y pisaría la buena
+    for number in range(3):
+        strip.images[number] = (strip.scale_for(number), stale)
+    pdf_thumbnails.MAX_IMAGES, before = 2, pdf_thumbnails.MAX_IMAGES
+    try:
+        strip.take_render(0, strip.scale_for(0), QImage(5, 5, QImage.Format.Format_RGB32))
+        assert len(strip.images) == 2 and 2 not in strip.images  # se olvida la más lejos de la actual
+    finally:
+        pdf_thumbnails.MAX_IMAGES = before
+
+
+def test_the_visible_part_is_marked_on_the_thumbnails(viewer):
+    """El recuadro de lo que se ve: más pequeño con más zoom, y en las dos páginas si se ven dos a la vez."""
+    canvas, strip = viewer.canvas, viewer.thumbnails
+    viewer.set_zoom(100.0)
+    canvas.go_to(0)
+    run_events(30)
+    whole = strip.visible_box(0)
+    assert whole is not None and whole.width() > 0
+    viewer.set_zoom(300.0)
+    canvas.go_to(0)
+    run_events(30)
+    closer = strip.visible_box(0)
+    assert closer.width() < whole.width() and closer.height() < whole.height()
+    viewer.set_zoom(50.0)
+    canvas.verticalScrollBar().setValue(int(canvas._rects[1].top() - canvas.viewport().height() / 2))
+    assert strip.visible_box(0) is not None and strip.visible_box(1) is not None
+
+
+def test_clicking_or_dragging_on_a_thumbnail_moves_the_view(viewer):
+    canvas, strip = viewer.canvas, viewer.thumbnails
+    viewer.set_zoom(300.0)
+    run_events(30)
+    rect = strip.rect_of(1)
+    target = QPoint(rect.left() + rect.width() * 3 // 4, rect.top() + rect.height() * 3 // 4)
+    QTest.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target)
+    part = canvas.visible_part(1)
+    assert part is not None and part.contains(strip.to_page(1, QPointF(target)))  # la vista va al sitio pulsado
+    box = strip.visible_box(1)
+    start = box.center().toPoint()
+    QTest.mousePress(strip.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(strip.viewport(), start - QPoint(10, 15))
+    QTest.mouseRelease(strip.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start - QPoint(10, 15))
+    moved = canvas.visible_part(1)
+    assert moved.top() < part.top() and moved.left() < part.left()  # arrastrar el recuadro mueve la vista con él
+
+
+def test_the_hand_drags_the_page_and_does_not_select(text_viewer):
+    canvas = text_viewer.canvas
+    text_viewer.set_zoom(300.0)
+    run_events(30)
+    assert text_viewer.tool_buttons["select"].isChecked()
+    text_viewer.tool_buttons["hand"].click()
+    assert canvas.tool == "hand" and text_viewer.tool_buttons["hand"].isChecked() and not text_viewer.tool_buttons["select"].isChecked()
+    bar = canvas.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    before = bar.value()
+    port = canvas.viewport()
+    start = QPoint(port.width() // 2, port.height() // 2)
+    QTest.mousePress(port, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(port, start + QPoint(0, 40))
+    QTest.mouseRelease(port, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start + QPoint(0, 40))
+    assert bar.value() == before - 40 and text_viewer.text_selection is None  # sube la página con la mano, sin seleccionar
+    QTest.keyClick(text_viewer, Qt.Key.Key_4, Qt.KeyboardModifier.ControlModifier)  # Ctrl+4, como en Okular
+    assert canvas.tool == "select"
+
+
+def test_signatures_still_move_with_the_hand(viewer):
+    viewer.set_tool("hand")
+    viewer.start_placing(signatures.list_signatures(viewer.signatures_folder)[0])
+    click_page(viewer, 0, 100, 100)
+    placed = viewer.placements[0]
+    rect = viewer.canvas.to_view(0, placed.rect())
+    start = rect.center().toPoint()
+    port = viewer.canvas.viewport()
+    QTest.mousePress(port, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(port, start + QPoint(30, 0))
+    QTest.mouseRelease(port, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start + QPoint(30, 0))
+    assert viewer.placements[0].x > placed.x  # la firma se mueve, la página no
+
+
+def test_searching_while_typing(text_viewer):
+    find = text_viewer.find
+    find.setFocus()
+    QTest.keyClicks(find, "mun")
+    assert wait_until(lambda: (run_events(20), text_viewer.find_status.text() == "1 / 2")[1])  # sin pulsar Intro
+    assert find.hasFocus()  # se puede seguir escribiendo
+    find.insert("do página 2")  # QTest.keyClicks no sabe escribir la «á» y aborta
+    assert wait_until(lambda: (run_events(20), text_viewer.find_status.text() == "1 / 1")[1])
+    assert text_viewer._matches[0][0] == 1
+    QTest.keyClick(find, Qt.Key.Key_Return)  # Intro pasa a la siguiente sin buscar otra vez
+    assert text_viewer.find_status.text() == "1 / 1"
+    find.clear()
+    assert wait_until(lambda: (run_events(20), text_viewer._matches == [] and text_viewer.find_status.text() == "")[1])
+    QTest.keyClicks(find, "MUNDO")  # sin distinguir mayúsculas; empieza por la página en que se está, la segunda
+    assert wait_until(lambda: (run_events(20), text_viewer.find_status.text() == "2 / 2")[1])
+
+
 def test_searching_text_finds_and_counts_matches(app, tmp_path):
     from PySide6.QtGui import QFont, QPageSize, QPdfWriter
 
@@ -317,7 +544,7 @@ def test_searching_text_finds_and_counts_matches(app, tmp_path):
     shown.find_next(1)
     if not shown._matches:
         pytest.skip("sin fuentes para escribir texto en el PDF de prueba")
-    assert shown.find_status.text() == "1 / 3" and [page for page, _rects in shown._matches] == [0, 0, 1]
+    assert shown.find_status.text() == "1 / 3" and [match[0] for match in shown._matches] == [0, 0, 1]
     shown.find_next(-1)
     assert shown.find_status.text() == "3 / 3"
     shown.find.setText("nada de esto")

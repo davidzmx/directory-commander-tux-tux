@@ -44,6 +44,8 @@ _SHAPES = {
     "treehidden": '<path d="M2 12s4-6.500 10-6.500S22 12 22 12s-4 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="2.800" fill="{a}"/>',
     "sign": '<path d="M3 20c2-1 3-4 5-4s1 3 3 3 2-3 4-3"/><path d="M14 11l6-6 2 2-6 6-3 1z" fill="{a}" stroke="{a}" stroke-width="1"/>',
     "openpdf": '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/><path d="M9 13h7M9 16h7" stroke="{a}"/>',
+    "handtool": '<path d="M8 13V6a1.500 1.500 0 0 1 3 0v6M11 11V4.500a1.500 1.500 0 0 1 3 0V12M14 11.500V6.500a1.500 1.500 0 0 1 3 0V15c0 3.500-2.300 6-5.800 6-2.300 0-3.700-1-5-3l-2.800-4.300a1.500 1.500 0 0 1 2.400-1.700L8 14"/>',
+    "texttool": '<path d="M4 6V4h11v2M9.500 4v15M7 19h5"/><path d="M18 9v11M16 9h4M16 20h4" stroke="{a}"/>',
     "openvideossystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M9 9.5v5l4.5-2.5z"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',
     "openimages": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700" fill="{a}" stroke="none"/><path d="M4 18l6-5 3 3 3-3 4 4"/>',
     "openimagessystem": '<rect x="3" y="5" width="18" height="14" rx="1"/><circle cx="8.500" cy="10" r="1.700"/><path d="M4 18l5-4 2.5 2.5 2.5-2.5 3 4"/><path d="M14 4h7v7M21 4l-7 7" stroke="{a}" stroke-width="2"/>',

@@ -11,9 +11,9 @@ import tempfile
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QComboBox, QDockWidget, QInputDialog, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QFileDialog, QSizePolicy, QSpinBox,
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QButtonGroup, QComboBox, QDockWidget, QInputDialog, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QMessageBox, QFileDialog, QSizePolicy, QSpinBox,
                                QToolButton, QWidgetAction)
 
 from .. import APP_NAME
@@ -21,12 +21,14 @@ from ..core import pdf_sign
 from ..core.i18n import tr
 from . import signatures, theme
 from .icons import themed
+from .pdf_thumbnails import MARGIN, MIN_WIDTH, ThumbnailStrip
 
 GAP = 12  # entre páginas, en píxeles
 ZOOMS = (25, 50, 75, 100, 125, 150, 200, 300, 400)
 POINTS_TO_PIXELS = 96 / 72  # al 100 %, una página A4 mide en pantalla lo que en papel
 HANDLE = 7  # radio de las esquinas para cambiar el tamaño de una firma
-THUMB = 160  # el lado mayor de las miniaturas de las páginas
+THUMB = 220  # el ancho con que se abre el panel de las miniaturas; después, el que se le dé
+FIND_DELAY_MS = 250  # buscar mientras se escribe, tras esta pausa
 SIGNATURE_PREVIEW = QSize(190, 60)  # cada firma en el menú de «Firmar», que se distinga
 MAX_CACHED_PAGES = 24
 DEFAULT_SIGNATURE_WIDTH = 170.0  # puntos: unos 6 cm
@@ -87,6 +89,9 @@ class PdfCanvas(QAbstractScrollArea):
         self._requested: set[tuple[int, float]] = set()
         self.selected: int | None = None
         self._drag: tuple | None = None
+        self._text_anchor: tuple[int, int] | None = None  # (página, carácter) donde empezó a seleccionarse texto
+        self.tool = "select"  # "select": arrastrar selecciona texto; "hand": arrastrar mueve la página, como la mano de Okular
+        self._pan: tuple[QPointF, int, int] | None = None  # al mover con la mano: dónde se cogió y las barras de entonces
         self._ghost: tuple[int, QPointF] | None = None
         self.viewport().setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -126,6 +131,8 @@ class PdfCanvas(QAbstractScrollArea):
         horizontal.setPageStep(self.viewport().width())
         self.go_to(keep_page, smooth=False)
         self.viewport().update()
+        if hasattr(self.viewer, "thumbnails"):
+            self.viewer.thumbnails.viewport().update()
 
     def _offset(self) -> QPointF:
         return QPointF(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
@@ -147,6 +154,28 @@ class PdfCanvas(QAbstractScrollArea):
             if self.page_rect(index).contains(point):
                 return index
         return None
+
+    def visible_part(self, index: int) -> QRectF | None:
+        """La parte de la página que se ve, en puntos; None si no se ve nada de ella."""
+        if not 0 <= index < len(self._rects):
+            return None
+        page = self.page_rect(index)
+        shown = page.intersected(QRectF(self.viewport().rect()))
+        if shown.isEmpty():
+            return None
+        return QRectF((shown.left() - page.left()) / self.scale, (shown.top() - page.top()) / self.scale,
+                      shown.width() / self.scale, shown.height() / self.scale)
+
+    def show_at_top_left(self, index: int, point: QPointF) -> None:
+        """Desplaza la vista para que ese punto de la página quede arriba a la izquierda (lo que permitan las barras)."""
+        if 0 <= index < len(self._rects):
+            rect = self._rects[index]
+            self.horizontalScrollBar().setValue(round(rect.left() + point.x() * self.scale))
+            self.verticalScrollBar().setValue(round(rect.top() + point.y() * self.scale))
+
+    def center_on(self, index: int, point: QPointF) -> None:
+        port = self.viewport()
+        self.show_at_top_left(index, QPointF(point.x() - port.width() / 2 / self.scale, point.y() - port.height() / 2 / self.scale))
 
     def visible_pages(self) -> list[int]:
         top, bottom = self.verticalScrollBar().value(), self.verticalScrollBar().value() + self.viewport().height()
@@ -211,6 +240,7 @@ class PdfCanvas(QAbstractScrollArea):
             painter.drawRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5))
             for match_rect, current in self.viewer.matches_on(index):
                 painter.fillRect(self.to_view(index, match_rect), QColor(255, 140, 0, 130) if current else QColor(255, 230, 0, 110))
+            self._paint_text_selection(painter, index)
             for number, placed in enumerate(self.viewer.placements):
                 if placed.page == index:
                     self._paint_signature(painter, placed, number == self.selected)
@@ -221,6 +251,17 @@ class PdfCanvas(QAbstractScrollArea):
             painter.drawImage(self.to_view(index, ghost.rect()), ghost.image)
             painter.setOpacity(1)
         painter.end()
+
+    def _paint_text_selection(self, painter: QPainter, index: int) -> None:
+        rects = self.viewer.selection_rects(index)
+        if not rects:
+            return
+        painter.save()
+        color = QColor(theme.current().accent)
+        color.setAlpha(90)
+        for rect in rects:
+            painter.fillRect(self.to_view(index, rect), color)
+        painter.restore()
 
     def _paint_signature(self, painter: QPainter, placed: PlacedSignature, selected: bool) -> None:
         """Deja el pintor como estaba: el relleno blanco de las esquinas, si se quedara, taparía las páginas que se dibujan después."""
@@ -281,11 +322,31 @@ class PdfCanvas(QAbstractScrollArea):
         hit = self._signature_at(point)
         self.selected = hit
         self.viewer._selection_changed()
-        if hit is not None:
+        self._text_anchor = None
+        if hit is not None:  # las firmas, antes que el texto o la mano, en cualquiera de los dos modos
+            self.viewer.text_selection = None
             self.viewer.remember()
             placed = self.viewer.placements[hit]
             self._drag = ("move", hit, self.to_page(placed.page, point), placed.rect())
+        elif self.tool == "hand":
+            self._pan = (event.position(), self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            self.viewer.text_selection = None  # un clic quita lo seleccionado; arrastrar empieza otra selección
+            self._text_anchor = self._char_at(point)
         self.viewport().update()
+
+    def _char_at(self, point: QPointF, clamp: bool = False) -> tuple[int, int] | None:
+        """El carácter bajo `point`, o el más cercano en esa página. Con `clamp`, fuera de las páginas cuenta la más cercana: así se
+        puede seguir seleccionando al pasar por el hueco entre dos."""
+        index = self.page_at(point)
+        if index is None and clamp and self._rects:
+            offset = self._offset()
+            index = min(range(len(self._rects)), key=lambda number: abs(self._rects[number].translated(offset).center().y() - point.y()))
+        if index is None:
+            return None
+        found = self.viewer.char_near(index, self.to_page(index, point))
+        return (index, found) if found is not None else None
 
     def mouseMoveEvent(self, event) -> None:
         point = event.position()
@@ -294,12 +355,28 @@ class PdfCanvas(QAbstractScrollArea):
             self._ghost = (index, self.to_page(index, point)) if index is not None else None
             self.viewport().update()
             return
+        if self._pan is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            start, horizontal, vertical = self._pan
+            moved = point - start
+            self.horizontalScrollBar().setValue(round(horizontal - moved.x()))
+            self.verticalScrollBar().setValue(round(vertical - moved.y()))
+            return
+        if self._text_anchor is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            here = self._char_at(point, clamp=True)
+            if here is not None:
+                self.viewer.text_selection = (self._text_anchor, here)
+                self.viewport().update()
+            return
         if self._drag is None:
             corner = self._corner_at(point)
             if corner is not None:
                 shape = Qt.CursorShape.SizeFDiagCursor if corner[1] in ("tl", "br") else Qt.CursorShape.SizeBDiagCursor
+            elif self._signature_at(point) is not None:
+                shape = Qt.CursorShape.SizeAllCursor
+            elif self.tool == "hand":
+                shape = Qt.CursorShape.OpenHandCursor
             else:
-                shape = Qt.CursorShape.SizeAllCursor if self._signature_at(point) is not None else Qt.CursorShape.ArrowCursor
+                shape = Qt.CursorShape.IBeamCursor if self._over_text(point) else Qt.CursorShape.ArrowCursor
             self.viewport().setCursor(shape)
             return
         kind, number = self._drag[0], self._drag[1]
@@ -326,7 +403,25 @@ class PdfCanvas(QAbstractScrollArea):
             self.viewer.placements[number] = replace(placed, x=left, y=top, width=width, height=height)
         self.viewer._changed()
 
+    def _over_text(self, point: QPointF) -> bool:
+        index = self.page_at(point)
+        if index is None:
+            return False
+        here = self.to_page(index, point)
+        return any(box.contains(here) for box in self.viewer.char_boxes(index))
+
+    def contextMenuEvent(self, event) -> None:
+        menu = QMenu(self)
+        copy = menu.addAction(themed("copy"), tr("Copiar"), self.viewer.copy_selection)
+        copy.setEnabled(self.viewer.text_selection is not None)
+        menu.addAction(tr("Seleccionar todo"), self.viewer.select_all_text)
+        menu.exec(event.globalPos())
+
     def mouseReleaseEvent(self, _event) -> None:
+        self._text_anchor = None
+        if self._pan is not None:
+            self._pan = None
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
         if self._drag is not None:
             number, original = self._drag[1], self._drag[-1]
             if number < len(self.viewer.placements) and self.viewer.placements[number].rect() == original:
@@ -347,9 +442,11 @@ class PdfCanvas(QAbstractScrollArea):
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         self.viewport().update()
+        self.viewer.thumbnails.viewport().update()  # el recuadro de lo que se ve
 
 
 class PdfViewer(QMainWindow):
+    last_tool = "select"  # el modo de arrastrar que se eligió, para los PDF que se abran después en esta sesión
     """Un PDF en su ventana. Las firmas colocadas no se escriben hasta «Guardar firmado…»."""
 
     def __init__(self, path: str, signatures_folder: str, parent=None) -> None:
@@ -367,20 +464,28 @@ class PdfViewer(QMainWindow):
         self._data: bytes | None = None
         self._encrypted = False
         self._generation = 0
-        self._matches: list[tuple[int, list[QRectF]]] = []  # cada coincidencia: su página y sus rectángulos (uno por línea)
+        # Cada coincidencia: su página, su primer carácter y cuántos. Sus rectángulos se calculan al dibujarla o ir a ella: hacerlo con
+        # todas al buscar obligaría a leer la posición de cada letra de cada página, y en un PDF largo tardaría segundos.
+        self._matches: list[tuple[int, int, int]] = []
+        self._matches_by_page: dict[int, list[int]] = {}
         self._match_index = -1
         self._last_search = ""
         self._bridge = _Bridge(self)
         self._bridge.rendered.connect(self._rendered)
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)  # PDFium dibuja de una en una de todas formas
-        self._thumbs_requested: set[int] = set()
+        # El texto: dónde está cada carácter de cada página, leído una vez y guardado, y lo seleccionado, de (página, carácter) a otro.
+        self._char_boxes: dict[int, list[QRectF]] = {}
+        self._char_counts: dict[int, int] = {}
+        self._page_texts: dict[int, str] = {}
+        self.text_selection: tuple[tuple[int, int], tuple[int, int]] | None = None
 
         self.canvas = PdfCanvas(self)
         self.setCentralWidget(self.canvas)
         self._build_toolbar()
         self._build_thumbnails()
         self._build_shortcuts()
+        self.set_tool(PdfViewer.last_tool)
         self.resize(900, 1000)
         screen = QApplication.primaryScreen()
         if screen is not None:
@@ -429,14 +534,15 @@ class PdfViewer(QMainWindow):
         self.placements = []
         self._undo = []
         self._dirty = False
-        self._matches, self._match_index, self._last_search = [], -1, ""
+        self._matches, self._matches_by_page, self._match_index, self._last_search = [], {}, -1, ""
         self.find_status.setText("")
         self._generation += 1
         self.canvas.selected = None
         self.canvas.clear_cache()
+        self._char_boxes, self._char_counts, self._page_texts, self.text_selection = {}, {}, {}, None
         self.pages.setRange(1, max(1, len(sizes)))
         self.page_total.setText(f"/ {len(sizes)}")
-        self._fill_thumbnails()
+        self.thumbnails.reset()
         self.sign_button.setEnabled(not self._encrypted)
         self.sign_button.setToolTip(tr("Firmar no está disponible en un PDF protegido con contraseña") if self._encrypted else
                                     tr("Coloca la imagen de una firma en la página. No es una firma electrónica con certificado"))
@@ -466,9 +572,7 @@ class PdfViewer(QMainWindow):
         if generation != self._generation:
             return
         if thumbnail:
-            item = self.thumbnails.item(page)
-            if item is not None:
-                item.setIcon(QIcon(QPixmapFrom(image)))
+            self.thumbnails.take_render(page, scale, image)
             return
         self.canvas.take_render(page, scale, image)
 
@@ -507,11 +611,29 @@ class PdfViewer(QMainWindow):
         bar.addWidget(self.zoom)
         bar.addWidget(self._button("zoomin", tr("Acercar (Ctrl + rueda)"), lambda: self.zoom_by(1)))
         bar.addSeparator()
+        # Arrastrar sobre la página: seleccionar texto o moverla con la mano. Uno de los dos, siempre.
+        self.tool_group = QButtonGroup(self)
+        self.tool_buttons: dict[str, QToolButton] = {}
+        for tool, icon, tip in (("select", "texttool", tr("Seleccionar texto: arrastrar sobre la página selecciona texto (Ctrl+4)")),
+                                ("hand", "handtool", tr("Mano: arrastrar mueve la página (Ctrl+1)"))):
+            button = QToolButton()
+            button.setIcon(themed(icon))
+            button.setToolTip(tip)
+            button.setCheckable(True)
+            button.setAutoRaise(True)
+            button.clicked.connect(lambda _checked=False, chosen=tool: self.set_tool(chosen))
+            self.tool_group.addButton(button)
+            self.tool_buttons[tool] = button
+            bar.addWidget(button)
+        bar.addSeparator()
         self.find = QLineEdit()
         self.find.setPlaceholderText(tr("Buscar en el PDF"))
         self.find.setClearButtonEnabled(True)
         self.find.setMaximumWidth(220)
         self.find.returnPressed.connect(lambda: self.find_next(1))
+        # Mientras se escribe, tras una pausa corta: buscar en cada tecla iría a tirones en un PDF largo.
+        self._find_timer = QTimer(self, singleShot=True, interval=FIND_DELAY_MS, timeout=self._find_as_typed)
+        self.find.textChanged.connect(lambda _text: self._find_timer.start())
         bar.addWidget(self.find)
         bar.addWidget(self._button("goback", tr("Anterior (Mayús+F3)"), lambda: self.find_next(-1)))
         bar.addWidget(self._button("goforward", tr("Siguiente (F3)"), lambda: self.find_next(1)))
@@ -538,48 +660,15 @@ class PdfViewer(QMainWindow):
         bar.addWidget(self.save_button)
 
     def _build_thumbnails(self) -> None:
-        self.thumbnails = QListWidget()
-        self.thumbnails.setViewMode(QListWidget.ViewMode.IconMode)
-        self.thumbnails.setFlow(QListWidget.Flow.LeftToRight)  # en una columna estrecha, una debajo de otra, centradas
-        self.thumbnails.setWrapping(True)
-        self.thumbnails.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.thumbnails.setMovement(QListWidget.Movement.Static)
-        self.thumbnails.setIconSize(QSize(THUMB, THUMB))
-        self.thumbnails.setGridSize(QSize(THUMB + 16, THUMB + self.fontMetrics().height() + 14))
-        self.thumbnails.currentRowChanged.connect(lambda row: self.canvas.go_to(row) if row >= 0 and row != self.canvas.current_page() else None)
-        self.thumbnails.verticalScrollBar().valueChanged.connect(lambda _value: self._request_visible_thumbnails())
+        self.thumbnails = ThumbnailStrip(self)
         dock = QDockWidget(tr("Páginas"), self)
         dock.setObjectName("pdf_pages")
         dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
         dock.setWidget(self.thumbnails)
-        dock.setMinimumWidth(THUMB + 40)
+        dock.setMinimumWidth(MIN_WIDTH + 2 * MARGIN + 20)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.resizeDocks([dock], [THUMB + 2 * MARGIN + 20], Qt.Orientation.Horizontal)
         self.thumbnails_dock = dock
-
-    def _fill_thumbnails(self) -> None:
-        self.thumbnails.blockSignals(True)
-        self.thumbnails.clear()
-        self._thumbs_requested.clear()
-        sheets: dict[tuple[float, float], QIcon] = {}  # una por tamaño de página: en un PDF largo casi todas son iguales
-        for number, size in enumerate(self.sizes):
-            # Una hoja en blanco de su tamaño mientras llega la miniatura: así la lista mide bien cada una desde el principio.
-            if size not in sheets:
-                sheets[size] = QIcon(_blank_sheet(*size))
-            self.thumbnails.addItem(QListWidgetItem(sheets[size], str(number + 1)))
-        self.thumbnails.blockSignals(False)
-        QTimer.singleShot(0, self._request_visible_thumbnails)
-
-    def _request_visible_thumbnails(self) -> None:
-        view = self.thumbnails
-        first = view.indexAt(view.viewport().rect().topLeft()).row()
-        last = view.indexAt(view.viewport().rect().bottomLeft()).row()
-        first = max(0, first)
-        last = len(self.sizes) - 1 if last < 0 else last
-        for number in range(first, min(last + 2, len(self.sizes))):
-            if number not in self._thumbs_requested:
-                self._thumbs_requested.add(number)
-                width, height = self.sizes[number]
-                self.request(number, THUMB / max(width, height, 1), thumbnail=True)
 
     def _build_shortcuts(self) -> None:
         for keys, slot in ((QKeySequence.StandardKey.Save, self.save_signed), (QKeySequence.StandardKey.Undo, self.undo),
@@ -587,9 +676,21 @@ class PdfViewer(QMainWindow):
                            (QKeySequence.StandardKey.ZoomOut, lambda: self.zoom_by(-1)), (QKeySequence(Qt.Key.Key_F3), lambda: self.find_next(1)),
                            (QKeySequence("Shift+F3"), lambda: self.find_next(-1))):
             QShortcut(QKeySequence(keys), self, slot)
-        delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.canvas, self.remove_selected)
-        delete.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)  # no al borrar en el cuadro de buscar
+        # En el lienzo, no en la ventana: en el cuadro de buscar, Supr, Ctrl+C y Ctrl+A son suyos.
+        for keys, slot in ((QKeySequence(Qt.Key.Key_Delete), self.remove_selected), (QKeySequence(QKeySequence.StandardKey.Copy), self.copy_selection),
+                           (QKeySequence(QKeySequence.StandardKey.SelectAll), self.select_all_text)):
+            shortcut = QShortcut(keys, self.canvas, slot)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.cancel_placing)
+        QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.set_tool("hand"))  # los mismos que en Okular
+        QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.set_tool("select"))
+
+    def set_tool(self, tool: str) -> None:
+        """Qué hace arrastrar sobre la página: «select», seleccionar texto, o «hand», moverla. Las firmas se mueven igual en los dos."""
+        self.canvas.tool = PdfViewer.last_tool = tool
+        for name, button in self.tool_buttons.items():
+            button.setChecked(name == tool)
+        self.canvas.viewport().setCursor(Qt.CursorShape.OpenHandCursor if tool == "hand" else Qt.CursorShape.ArrowCursor)
 
     def _update_title(self) -> None:
         self.setWindowTitle(f"{'*' if self._dirty else ''}{os.path.basename(self.path)} - {APP_NAME}")
@@ -606,9 +707,7 @@ class PdfViewer(QMainWindow):
         self.pages.blockSignals(True)
         self.pages.setValue(current + 1)
         self.pages.blockSignals(False)
-        self.thumbnails.blockSignals(True)
-        self.thumbnails.setCurrentRow(current)
-        self.thumbnails.blockSignals(False)
+        self.thumbnails.set_current(current)
 
     # ------------------------------------------------------------------ zoom
     def set_zoom(self, mode) -> None:
@@ -628,45 +727,164 @@ class PdfViewer(QMainWindow):
 
     # ------------------------------------------------------------------ buscar
     def matches_on(self, page: int) -> list[tuple[QRectF, bool]]:
-        return [(rect, number == self._match_index) for number, (index, rects) in enumerate(self._matches) if index == page for rect in rects]
+        return [(rect, number == self._match_index) for number in self._matches_by_page.get(page, []) for rect in self.match_rects(number)]
+
+    def match_rects(self, number: int) -> list[QRectF]:
+        page, start, length = self._matches[number]
+        return _merge_lines(self.char_boxes(page)[start:start + length])
 
     def _search(self, text: str) -> None:
-        import pypdfium2 as pdfium
-
-        self._matches = []
+        """Sin distinguir mayúsculas. El texto de cada página se lee una vez y se guarda: así se puede buscar mientras se escribe sin
+        volver a PDFium en cada tecla."""
+        self._matches, self._matches_by_page = [], {}
+        needle = _lower(text)
+        if not needle:
+            return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            with pdf_sign.lock:
-                for number in range(len(self.sizes)):
+            for number in range(len(self.sizes)):
+                haystack = _lower(self.page_text(number))
+                at = haystack.find(needle)
+                while at >= 0:
+                    self._matches_by_page.setdefault(number, []).append(len(self._matches))
+                    self._matches.append((number, at, len(needle)))
+                    at = haystack.find(needle, at + len(needle))
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def page_text(self, number: int) -> str:
+        """El texto de la página, con un carácter por cada uno de PDFium: la posición de cada letra en él es la de su caja."""
+        if number not in self._page_texts:
+            text = ""
+            if self._document is not None:
+                with pdf_sign.lock:
                     page = self._document[number]
                     textpage = page.get_textpage()
                     try:
-                        width, height = self.sizes[number]
-                        convert = pdfium.PdfPosConv(page, (0, 0, round(width * 100), round(height * 100), 0))
-                        searcher = textpage.search(text)
-                        found = searcher.get_next()
-                        while found:
-                            index, count = found
-                            rects = []
-                            for rect_number in range(textpage.count_rects(index, count)):
-                                left, bottom, right, top = textpage.get_rect(rect_number)
-                                x1, y1 = convert.to_bitmap(left, top)
-                                x2, y2 = convert.to_bitmap(right, bottom)
-                                rects.append(QRectF(QPointF(x1 / 100, y1 / 100), QPointF(x2 / 100, y2 / 100)).normalized())
-                            if rects:
-                                self._matches.append((number, rects))
-                            found = searcher.get_next()
-                        searcher.close()
+                        count = textpage.count_chars()
+                        text = textpage.get_text_range(0, count) if count else ""
                     finally:
                         textpage.close()
                         page.close()
-        finally:
-            QApplication.restoreOverrideCursor()
+            self._page_texts[number] = text
+        return self._page_texts[number]
+
+    # ------------------------------------------------------------------ seleccionar texto
+    def _converter(self, page, number: int):
+        """De puntos del PDF a la página tal como se ve (en centésimas de punto, para no perder precisión): con su giro y su recorte."""
+        import pypdfium2 as pdfium
+
+        width, height = self.sizes[number]
+        return pdfium.PdfPosConv(page, (0, 0, round(width * 100), round(height * 100), 0))
+
+    def char_boxes(self, number: int) -> list[QRectF]:
+        """Dónde está cada carácter de la página, como se ve. Se lee una vez: al arrastrar no se pregunta a PDFium, que puede estar
+        ocupado dibujando otra página. Un PDF escaneado, sin texto, da una lista vacía."""
+        if number in self._char_boxes:
+            return self._char_boxes[number]
+        boxes: list[QRectF] = []
+        if self._document is not None and 0 <= number < len(self.sizes):
+            with pdf_sign.lock:
+                page = self._document[number]
+                textpage = page.get_textpage()
+                try:
+                    convert = self._converter(page, number)
+                    for index in range(textpage.count_chars()):
+                        boxes.append(_view_rect(convert, *textpage.get_charbox(index, loose=True)))
+                finally:
+                    textpage.close()
+                    page.close()
+        self._char_boxes[number] = boxes
+        self._char_counts[number] = len(boxes)
+        return boxes
+
+    def char_count(self, number: int) -> int:
+        if number not in self._char_counts and self._document is not None:
+            with pdf_sign.lock:
+                page = self._document[number]
+                textpage = page.get_textpage()
+                try:
+                    self._char_counts[number] = textpage.count_chars()
+                finally:
+                    textpage.close()
+                    page.close()
+        return self._char_counts.get(number, 0)
+
+    def char_near(self, number: int, point: QPointF) -> int | None:
+        """El carácter en `point` o, si no hay ninguno justo ahí, el más cercano, dando más peso a la distancia vertical: el de su línea."""
+        boxes = self.char_boxes(number)
+        best, best_distance = None, None
+        for index, box in enumerate(boxes):
+            if box.isEmpty():
+                continue
+            if box.contains(point):
+                return index
+            dx = max(box.left() - point.x(), 0, point.x() - box.right())
+            dy = max(box.top() - point.y(), 0, point.y() - box.bottom())
+            distance = dx + 4 * dy
+            if best_distance is None or distance < best_distance:
+                best, best_distance = index, distance
+        return best
+
+    def selected_ranges(self) -> list[tuple[int, int, int]]:
+        """Lo seleccionado, página a página: (página, primer carácter, último), de arriba abajo aunque se arrastrara hacia arriba."""
+        if self.text_selection is None:
+            return []
+        start, end = sorted(self.text_selection)
+        ranges = []
+        for number in range(start[0], end[0] + 1):
+            first = start[1] if number == start[0] else 0
+            last = end[1] if number == end[0] else self.char_count(number) - 1
+            if last >= first and self.char_count(number):
+                ranges.append((number, first, last))
+        return ranges
+
+    def selection_rects(self, number: int) -> list[QRectF]:
+        """Los rectángulos que resaltan lo seleccionado en una página: uno por cada trozo de línea, no uno por letra."""
+        rects: list[QRectF] = []
+        for page, first, last in self.selected_ranges():
+            if page == number:
+                rects += _merge_lines(self.char_boxes(number)[first:last + 1])
+        return rects
+
+    def selected_text(self) -> str:
+        parts = []
+        if self._document is None:
+            return ""
+        with pdf_sign.lock:
+            for number, first, last in self.selected_ranges():
+                page = self._document[number]
+                textpage = page.get_textpage()
+                try:
+                    parts.append(textpage.get_text_range(first, last - first + 1))
+                finally:
+                    textpage.close()
+                    page.close()
+        return "\n".join(part.replace("\r\n", "\n").replace("\r", "\n") for part in parts)
+
+    def copy_selection(self) -> None:
+        text = self.selected_text()
+        if text:
+            QApplication.clipboard().setText(text)
+            self.statusBar().showMessage(tr("Copiados {count} caracteres", count=len(text)), 4000)
+
+    def select_all_text(self) -> None:
+        pages = [number for number in range(len(self.sizes)) if self.char_count(number)]
+        if not pages:
+            self.statusBar().showMessage(tr("Este PDF no tiene texto que seleccionar: puede ser una imagen escaneada"), 5000)
+            return
+        self.text_selection = ((pages[0], 0), (pages[-1], self.char_count(pages[-1]) - 1))
+        self.canvas.viewport().update()
+
+    def _find_as_typed(self) -> None:
+        if self.find.text() != self._last_search:
+            self.find_next(1)
 
     def find_next(self, step: int) -> None:
         text = self.find.text()
         if not text:
-            self._matches, self._match_index = [], -1
+            self._last_search = ""  # para que al volver a escribir lo mismo se busque otra vez
+            self._matches, self._matches_by_page, self._match_index = [], {}, -1
             self.find_status.setText("")
             self.canvas.viewport().update()
             return
@@ -674,13 +892,13 @@ class PdfViewer(QMainWindow):
             self._last_search = text
             self._search(text)
             current = self.canvas.current_page()
-            self._match_index = next((number for number, (page, _rects) in enumerate(self._matches) if page >= current), 0) - step
+            self._match_index = next((number for number, (page, _start, _length) in enumerate(self._matches) if page >= current), 0) - step
         if not self._matches:
             self.find_status.setText(tr("Sin resultados"))
             self.canvas.viewport().update()
             return
         self._match_index = (self._match_index + step) % len(self._matches)
-        page, rects = self._matches[self._match_index]
+        page, rects = self._matches[self._match_index][0], self.match_rects(self._match_index)
         self.find_status.setText(f"{self._match_index + 1} / {len(self._matches)}")
         self.canvas.go_to(page, y=max(0.0, rects[0].top() - 60))
         self.canvas.viewport().update()
@@ -871,19 +1089,28 @@ class PdfViewer(QMainWindow):
         super().closeEvent(event)
 
 
-def _blank_sheet(width: float, height: float):
-    """Una hoja en blanco con la forma de la página, del tamaño de las miniaturas."""
-    from PySide6.QtGui import QPixmap
+def _merge_lines(boxes: list[QRectF]) -> list[QRectF]:
+    """Las cajas de unos caracteres seguidos, unidas en un rectángulo por cada trozo de línea, no uno por letra."""
+    rects: list[QRectF] = []
+    for box in boxes:
+        if box.isEmpty():
+            continue
+        if rects and abs(rects[-1].center().y() - box.center().y()) < max(rects[-1].height(), box.height()) / 2 \
+                and box.left() >= rects[-1].left() - 1:
+            rects[-1] = rects[-1].united(box)  # sigue en la misma línea
+        else:
+            rects.append(QRectF(box))
+    return rects
 
-    longest = max(width, height, 1)
-    image = QImage(max(1, round(THUMB * width / longest)), max(1, round(THUMB * height / longest)), QImage.Format.Format_RGB32)
-    image.fill(QColor("white"))
-    return QPixmapFrom(image)
+
+def _lower(text: str) -> str:
+    """En minúsculas sin cambiar la longitud: cada letra debe seguir en la posición de su caja (la «İ» turca, en minúscula, son dos)."""
+    lowered = text.lower()
+    return lowered if len(lowered) == len(text) else "".join(character.lower()[:1] or character for character in text)
 
 
-def QPixmapFrom(image: QImage):  # noqa: N802 - como QPixmap.fromImage, pero con el borde de una hoja
-    from PySide6.QtGui import QPixmap
-
-    from .pdf_render import as_sheet
-
-    return QPixmap.fromImage(as_sheet(image))
+def _view_rect(convert, left: float, bottom: float, right: float, top: float) -> QRectF:
+    """Un rectángulo en puntos del PDF, en la página como se ve."""
+    x1, y1 = convert.to_bitmap(left, top)
+    x2, y2 = convert.to_bitmap(right, bottom)
+    return QRectF(QPointF(x1 / 100, y1 / 100), QPointF(x2 / 100, y2 / 100)).normalized()

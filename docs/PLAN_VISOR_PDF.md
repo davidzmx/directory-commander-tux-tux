@@ -43,7 +43,7 @@ Se podría añadir más adelante, como plan aparte, con `pyHanko` (licencia MIT,
 2. **Mis firmas (`core/signatures.py` y su diálogo).** Añadir, quitar fondo, recortar, renombrar y borrar. Se guardan en la carpeta de configuración. Viajan con «Exportar configuración» solo si se marca expresamente, porque son datos personales.
 3. **Visor (`ui/pdf_viewer.py`).** Ventana con desplazamiento continuo, dibujo en segundo plano de lo visible, zoom, miniaturas, ir a página, buscar texto (`PdfTextPage`) y girar. Se integra en `_open_file`, el clic derecho, Preferencias («Abrir los PDF con»), la orden `Set OPENPDF=viewer|system|Toggle` y, si se quiere, un botón en la barra junto a los de abrir imágenes, audio y vídeos.
 4. **Firmar en el visor.** Colocar, mover, cambiar de tamaño, quitar, deshacer, «en todas las páginas», «Guardar firmado…» y el aviso al cerrar sin guardar.
-5. **Más adelante, si se pide:** dibujar la firma con el ratón o una tableta, seleccionar y copiar texto, imprimir, y la firma con certificado (plan aparte).
+5. **Más adelante, si se pide:** dibujar la firma con el ratón o una tableta, imprimir, y la firma con certificado (plan aparte). Seleccionar y copiar texto ya está hecho.
 
 Las fases 1 y 2 se pueden hacer a la vez; la 4 necesita las tres anteriores.
 
