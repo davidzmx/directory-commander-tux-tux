@@ -20,7 +20,7 @@ from ..core import archive, folder_formats, fsops, git_tools, qbittorrent, remot
 from ..core.config import THUMB_SIZES
 from ..core.bar_buttons import PATH
 from ..core.drives import list_drives
-from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, format_size, has_computer_view, is_results, list_dir, location_label, results_name, sort_entries
+from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, FOLDER_SORT_COLUMNS, folder_sort_column, format_size, has_computer_view, is_results, list_dir, location_label, results_name, sort_entries
 from ..core.platform_utils import home_dir, root_of
 from . import theme
 from . import drive_watch
@@ -1870,6 +1870,8 @@ class FileView(QWidget):
         self.git_program = ""  # el configurado; vacío, el que haya en el sistema
         self.qbittorrent_dir = ""  # carpeta BT_backup / datos de qBittorrent; vacía, la predeterminada del sistema
         self._applying_folder_view = False
+        self.separate_sort = False  # las carpetas van con su propio orden, folder_order; si no, con el de los archivos
+        self.folder_order: tuple[str, bool] = ("name", False)
         self.setProperty("role", "single")
         self.setAcceptDrops(True)
         self._panel_decider = DropDecider()
@@ -2288,6 +2290,32 @@ class FileView(QWidget):
     def set_resort_on_change(self, enabled: bool) -> None:
         self.resort_on_change = enabled
 
+    # --- orden de las carpetas ---
+    def set_separate_sort(self, enabled: bool) -> None:
+        """Con él, las carpetas siguen folder_order; sin él, el orden de la cabecera, como los archivos."""
+        self.separate_sort = bool(enabled)
+        self._apply_folder_order()
+
+    def set_folder_order(self, column: str, reverse: bool = False) -> None:
+        order = (folder_sort_column(column), bool(reverse))
+        if order != self.folder_order:
+            self.folder_order = order
+            self._apply_folder_order()
+            self.remember_folder_view()
+
+    def _apply_folder_order(self) -> None:
+        self.model.set_folder_sort(self.folder_order if self.separate_sort else None)
+        self._update_sort_tooltip()
+
+    def _update_sort_tooltip(self) -> None:
+        header = self.details.horizontalHeader()
+        if not self.separate_sort:
+            header.setToolTip("")
+            return
+        labels = {"name": tr("nombre"), "size": tr("tamaño"), "modified": tr("modificación"), "attrs": tr("atributos")}
+        column, reverse = self.folder_order
+        header.setToolTip(tr("Carpetas: por {column}", column=labels.get(column, column)) + (" ↓" if reverse else " ↑"))
+
     def can_go_back(self) -> bool:
         return self._history_pos > 0
 
@@ -2478,6 +2506,8 @@ class FileView(QWidget):
             if fmt.get("sort") in COLUMN_INDEX:
                 order = Qt.SortOrder.DescendingOrder if fmt.get("reverse") else Qt.SortOrder.AscendingOrder
                 header.setSortIndicator(COLUMN_INDEX[fmt["sort"]], order)
+            if fmt.get("folder_sort") in FOLDER_SORT_COLUMNS:
+                self.set_folder_order(fmt["folder_sort"], fmt.get("folder_reverse") is True)
             if "columns" in fmt:
                 self.chosen_columns = set(fmt["columns"])
             if "order" in fmt:
@@ -2513,6 +2543,8 @@ class FileView(QWidget):
             fmt["order"] = order
         if self._custom_widths:
             fmt["widths"] = self.column_widths()
+        if self.separate_sort:  # sin el modo, las carpetas no tienen orden propio que recordar
+            fmt["folder_sort"], fmt["folder_reverse"] = self.folder_order
         return fmt
 
     def folder_kind(self) -> str | None:
@@ -2581,12 +2613,14 @@ class FileView(QWidget):
                 drop.addAction(f"{label} ({described})", lambda k=key: self.forget_type_format(k))
         drop.setEnabled(bool(drop.actions()))
 
-    def set_default_sort(self, column: str, reverse: bool = False) -> None:
-        """El orden con que empieza la pestaña. Una carpeta con su orden recordado lo sigue usando."""
+    def set_default_sort(self, column: str, reverse: bool = False, folders: tuple[str, bool] | None = None) -> None:
+        """El orden con que empieza la pestaña. Una carpeta con su orden recordado lo sigue usando. `folders`, el de las carpetas."""
         self._applying_folder_view = True  # no es una elección para esta carpeta: no se recuerda
         try:
             order = Qt.SortOrder.DescendingOrder if reverse else Qt.SortOrder.AscendingOrder
             self.details.horizontalHeader().setSortIndicator(COLUMN_INDEX.get(column, 0), order)
+            if folders is not None:
+                self.set_folder_order(*folders)
         finally:
             self._applying_folder_view = False
 
@@ -2630,6 +2664,8 @@ class FileView(QWidget):
         self.set_flat(other.flat)
         header = other.details.horizontalHeader()
         self.details.horizontalHeader().setSortIndicator(header.sortIndicatorSection(), header.sortIndicatorOrder())
+        self.set_folder_order(*other.folder_order)
+        self.set_separate_sort(other.separate_sort)
         self._history = list(other._history)
         self._history_pos = other._history_pos
 

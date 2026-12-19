@@ -12,10 +12,11 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
                                QLabel, QMenu, QMessageBox, QSizePolicy, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
+from ..core.config import SEPARATE_SORT_TIP
 from ..core import archive, audio_edit, favorites, folder_formats, frequent, fsops, media_info, remote, settings_io
 from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from ..core.fsops import Collision, OpResult
-from ..core.listing import COMPUTER_PATH, path_states, listing_text, location_label
+from ..core.listing import COMPUTER_PATH, FOLDER_SORT_COLUMNS, path_states, listing_text, location_label
 from . import image_ops, sftp, theme
 from .open_external import open_externally
 from .settings_transfer import ENCRYPTED, NO_PASSWORDS, SettingsTransferDialog
@@ -107,6 +108,58 @@ class ExtraCommands:
         wanted = _turn(value, descending)
         header.setSortIndicator(header.sortIndicatorSection(),
                                 Qt.SortOrder.DescendingOrder if wanted else Qt.SortOrder.AscendingOrder)
+
+    # ------------------------------------------------ orden de las carpetas por su cuenta
+    def _set_separatesort(self, value: str) -> None:
+        wanted = _turn(value, self.config.get("separate_sort") is True)
+        self._apply_separate_sort(wanted)
+        self.statusBar().showMessage(tr("Carpetas y archivos: cada uno con su orden") if wanted
+                                     else tr("Carpetas y archivos: el mismo orden"), 3000)
+
+    def _apply_separate_sort(self, wanted: bool) -> None:
+        self.config["separate_sort"] = wanted
+        for view in self.all_views():
+            view.set_separate_sort(wanted)
+
+    def _set_foldersortby(self, value: str) -> None:
+        """Elegir cómo se ordenan las carpetas es querer verlo: si el modo estaba apagado, se enciende."""
+        key = value.strip().lower()
+        if key == "sortlist":
+            menu = QMenu(self)
+            self.fill_folder_sort_menu(menu, self.source)
+            menu.exec(self.cursor().pos())
+            return
+        column = SORT_COLUMNS.get(key)
+        if column not in FOLDER_SORT_COLUMNS:
+            raise ValueError(tr("Columna desconocida para las carpetas: {value}", value=value))
+        self.source.set_folder_order(column, self.source.folder_order[1])
+        if self.config.get("separate_sort") is not True:
+            self._apply_separate_sort(True)
+
+    def _set_foldersortreverse(self, value: str) -> None:
+        column, reverse = self.source.folder_order
+        self.source.set_folder_order(column, _turn(value, reverse))
+        if self.config.get("separate_sort") is not True:
+            self._apply_separate_sort(True)
+
+    def fill_folder_sort_menu(self, menu: QMenu, view) -> None:
+        """El interruptor y las columnas con que se pueden ordenar las carpetas, con lo actual marcado."""
+        on = self.config.get("separate_sort") is True
+        separate = self._add_command(menu, tr("Ordenar por separado carpetas y archivos"), "Set SEPARATESORT=Toggle")
+        separate.setToolTip(tr(SEPARATE_SORT_TIP))
+        menu.setToolTipsVisible(True)
+        separate.setCheckable(True)
+        separate.setChecked(on)
+        menu.addSeparator()
+        column, reverse = view.folder_order
+        for label, key in ((tr("Nombre"), "name"), (tr("Tamaño"), "size"), (tr("Modificación"), "modified"), (tr("Atributos"), "attrs")):
+            item = self._add_command(menu, label, f"Set FOLDERSORTBY={key}")
+            item.setCheckable(True)
+            item.setChecked(on and key == column)
+        menu.addSeparator()
+        flip = self._add_command(menu, tr("Invertir el orden de las carpetas"), "Set FOLDERSORTREVERSE=Toggle")
+        flip.setCheckable(True)
+        flip.setChecked(on and reverse)
 
     def _set_folderformat(self, value: str) -> None:
         """menu, forget, type (el de esta carpeta), type:images, forgettype:images…"""

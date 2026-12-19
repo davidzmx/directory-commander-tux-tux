@@ -290,6 +290,7 @@ class FileModel(QAbstractTableModel):
         self._content_types: tuple[str, ...] = ()
         self._sort_column = "name"
         self._sort_reverse = False
+        self.folder_sort: tuple[str, bool] | None = None  # (columna, al revés) de las carpetas, si van por su cuenta
         self._generation = 0
         self._loading = None
         self.show_thumbnails = False
@@ -374,6 +375,7 @@ class FileModel(QAbstractTableModel):
             self._probing = None
         column, reverse = self._sort_column, self._sort_reverse
         key = self._sort_key(column)
+        folders = self._folder_order(path)
         self.show_hidden = show_hidden
         self.can_expand = self.expandable and not flat and not is_results(path)
         if path != self.path:
@@ -387,11 +389,11 @@ class FileModel(QAbstractTableModel):
 
         def work(sink):
             entries = list_dir(path, show_hidden, flat, lambda: sink.is_cancelled)
-            entries = sort_entries(entries, column, reverse, key)
+            entries = sort_entries(entries, column, reverse, key, folders)
             children = {}
             for folder in expanded:
                 try:
-                    children[folder] = sort_entries(list_dir(folder, show_hidden), column, reverse, key)
+                    children[folder] = sort_entries(list_dir(folder, show_hidden), column, reverse, key, folders)
                 except OSError:
                     continue  # la carpeta ya no existe: deja de estar desplegada
             try:
@@ -566,7 +568,8 @@ class FileModel(QAbstractTableModel):
         path = entry.path
         show_hidden, column, reverse = self.show_hidden, self._sort_column, self._sort_reverse
         key = self._sort_key(column)
-        run_bg(lambda _s: sort_entries(list_dir(path, show_hidden), column, reverse, key),
+        folders = self._folder_order(self.path)
+        run_bg(lambda _s: sort_entries(list_dir(path, show_hidden), column, reverse, key, folders),
                on_done=lambda children: self._children_loaded(generation, path, children),
                on_error=lambda exc: self.renameFailed.emit(str(exc)))
 
@@ -612,10 +615,32 @@ class FileModel(QAbstractTableModel):
         if self._sort_column in _METADATA:  # para ordenar hacen falta los de todos, no solo los de las filas que se ven
             for entry in self._all:
                 self._file_metadata(entry)
+        self._resort_all(key)
+
+    def set_folder_sort(self, order: tuple[str, bool] | None) -> None:
+        """(columna, al revés) para ordenar las carpetas por su cuenta; None, para que sigan el orden de los archivos."""
+        order = (order[0], bool(order[1])) if order is not None else None
+        if order != self.folder_sort:
+            self.folder_sort = order
+            self._resort_all(self._sort_key(self._sort_column))
+
+    def _folder_order(self, path: str) -> tuple[str, bool] | None:
+        """En la vista del equipo las unidades son las carpetas: se ordenan siempre por la columna elegida, la del espacio libre incluida."""
+        return None if path == COMPUTER_PATH else self.folder_sort
+
+    def _resort_all(self, key) -> None:
+        column, reverse, folders = self._sort_column, self._sort_reverse, self._folder_order(self.path)
         self.layoutAboutToBeChanged.emit()
-        self._all = sort_entries(self._all, self._sort_column, self._sort_reverse, key)
-        self._children = {p: sort_entries(c, self._sort_column, self._sort_reverse, key) for p, c in self._children.items()}
+        # La selección y el actual van con su archivo, no con la fila en que estaban.
+        persistent = self.persistentIndexList()
+        held = [(index, self._rows[index.row()].path if 0 <= index.row() < len(self._rows) else None) for index in persistent]
+        self._all = sort_entries(self._all, column, reverse, key, folders)
+        self._children = {p: sort_entries(c, column, reverse, key, folders) for p, c in self._children.items()}
         self._rows = self._build_rows()
+        if held:
+            rows = {entry.path: row for row, entry in enumerate(self._rows)}
+            self.changePersistentIndexList(persistent, [self.index(rows[path], index.column()) if path in rows else QModelIndex()
+                                                        for index, path in held])
         self.layoutChanged.emit()
 
     # --- acceso ---

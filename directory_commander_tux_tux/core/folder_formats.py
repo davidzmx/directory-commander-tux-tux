@@ -14,7 +14,7 @@ MIN_FILES = 2  # con un solo archivo no hay tipo de carpeta
 MIN_SHARE = 0.6  # la parte de los archivos que tiene que ser de un tipo para que la carpeta sea de ese tipo
 METADATA_COLUMNS = ("dimensions", "duration", "taken", "camera", "artist", "album", "title", "bitrate")  # las de `file_metadata`
 OPTIONAL_COLUMNS = ("size", "type", "modified", "attrs") + METADATA_COLUMNS  # el nombre siempre se ve; el resto, según la carpeta
-_KEYS = {"view": str, "sort": str, "reverse": bool, "columns": list, "order": list, "widths": dict}
+_KEYS = {"view": str, "sort": str, "reverse": bool, "folder_sort": str, "folder_reverse": bool, "columns": list, "order": list, "widths": dict}
 
 
 def folder_type(extensions) -> str | None:
@@ -59,4 +59,6 @@ def describe(fmt: dict | None) -> str:
     parts = [views.get(fmt.get("view"), "")]
     if fmt.get("sort") in sorts:
         parts.append(tr("por {column}", column=sorts[fmt["sort"]]) + (" ↓" if fmt.get("reverse") else ""))
+    if fmt.get("folder_sort") in sorts:
+        parts.append(tr("carpetas por {column}", column=sorts[fmt["folder_sort"]]) + (" ↓" if fmt.get("folder_reverse") else ""))
     return " · ".join(part for part in parts if part)

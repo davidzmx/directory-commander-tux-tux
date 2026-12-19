@@ -1134,7 +1134,7 @@ def test_copy_path_of_one_file_says_so(window):
 
 def test_folder_menu_contents(window):
     entries = labels(window.build_folder_menu(window.source))
-    for expected in ("Pegar", "Nueva carpeta", "Ver", "Ordenar por", "Actualizar", "Abrir terminal aquí",
+    for expected in ("Pegar", "Nueva carpeta", "Ver", "Ordenar archivos por", "Actualizar", "Abrir terminal aquí",
                      "Copiar la ruta de esta carpeta", "Propiedades de esta carpeta"):
         assert expected in entries
     for wrong in ("Renombrar", "Enviar a la papelera", "Copiar a destino", "Eliminar definitivamente"):
@@ -2173,7 +2173,7 @@ def test_sort_commands(window):
 
 def test_the_sort_menu_ticks_the_current_order(window):
     def ticks():
-        order = next(a.menu() for a in window.build_folder_menu(window.source).actions() if a.text() == "Ordenar por")
+        order = next(a.menu() for a in window.build_folder_menu(window.source).actions() if a.text() == "Ordenar archivos por")
         return {a.text(): a.isChecked() for a in order.actions() if a.text()}
     window.run_command("Set SORTBY=name SORTREVERSE=off")
     assert ticks() == {"Nombre": True, "Tamaño": False, "Tipo": False, "Modificación": False, "Atributos": False, "Invertir el orden": False}

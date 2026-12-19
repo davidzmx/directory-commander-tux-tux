@@ -344,12 +344,26 @@ SORT_KEYS = {
 }
 
 
-def sort_entries(entries: list[Entry], column: str = "name", reverse: bool = False, key=None) -> list[Entry]:
-    """Ordena con las carpetas siempre primero, con independencia del sentido. `key`, para una columna que no sale del propio listado."""
+FOLDER_SORT_COLUMNS = ("name", "size", "modified", "attrs")  # las que dicen algo de una carpeta
+
+
+def folder_sort_column(column: str) -> str:
+    """La columna con que se ordenan las carpetas: si esa no dice nada de ellas, por nombre."""
+    return column if column in FOLDER_SORT_COLUMNS else "name"
+
+
+def sort_entries(entries: list[Entry], column: str = "name", reverse: bool = False, key=None,
+                 folders: tuple[str, bool] | None = None) -> list[Entry]:
+    """Ordena con las carpetas siempre primero, con independencia del sentido. `key`, para una columna que no sale del propio listado.
+    `folders` = (columna, al revés) ordena las carpetas por su cuenta; sin él, como los archivos."""
     key = key or SORT_KEYS.get(column, SORT_KEYS["name"])
-    folders = sorted((e for e in entries if e.is_dir), key=key, reverse=reverse)
+    if folders is None:
+        folder_key, folder_reverse = key, reverse
+    else:
+        folder_key, folder_reverse = SORT_KEYS[folder_sort_column(folders[0])], bool(folders[1])
+    ordered = sorted((e for e in entries if e.is_dir), key=folder_key, reverse=folder_reverse)
     files = sorted((e for e in entries if not e.is_dir), key=key, reverse=reverse)
-    return folders + files
+    return ordered + files
 
 
 def matches_filter(name: str, pattern: str) -> bool:

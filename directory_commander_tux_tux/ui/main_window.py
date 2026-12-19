@@ -19,12 +19,12 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
 
 from .. import APP_NAME, REPO_URL, __version__
 from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_names, tab_settings, windows_shell
-from ..core.config import (COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
+from ..core.config import (COMMAND_TIPS, COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            TORRENT_MARK_KINDS, VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
 from ..core import media_info, pdf_sign
 from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
-from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, entry_from_path, format_size, format_time, has_computer_view, is_results, results_exist, results_name, results_path,
+from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, FOLDER_SORT_COLUMNS, entry_from_path, format_size, format_time, has_computer_view, is_results, results_exist, results_name, results_path,
                             location_label)
 from . import clipboard, drive_watch, theme
 from .background import GuiAsker, collect_garbage_in_gui_thread, run_bg
@@ -128,7 +128,7 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Línea de comandos"), "terminal", "Ctrl+Shift+P", "Set CMDLINE=Toggle", False),
     (N_("&Ver"), None, None, None, None, False),
     (N_("&Ver"), N_("Vista plana"), "flat", "Ctrl+Shift+V", "Set FLATVIEW=Toggle", False),
-    (N_("&Ver"), N_("Mostrar ocultos"), None, "Ctrl+H", "Set HIDDEN=Toggle", False),
+    (N_("&Ver"), N_("Mostrar ocultos"), "treehidden", "Ctrl+H", "Set HIDDEN=Toggle", False),
     (N_("&Ver"), N_("Mostrar ocultos en el árbol"), "treehidden", None, "Set TREEHIDDEN=Toggle", False),
     (N_("&Ver"), N_("Filtrar…"), "filter", "Ctrl+F", "Set FILTER=Show", False),
     (N_("&Ver"), N_("Marcas de IA"), "aimarks", None, "Set GENERATIONMARKS=Toggle", False),
@@ -141,7 +141,9 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Seleccionar la fila completa"), None, None, "Set FULLROWSELECT=Toggle", False),
     (N_("&Ver"), N_("Fechas relativas"), None, None, "Set FRIENDLYDATES=normal", False),
     (N_("&Ver"), N_("Fechas completas"), None, None, "Set FRIENDLYDATES=off", False),
-    (N_("&Ver"), N_("Ordenar por…"), None, None, "Set SORTBY=sortlist", False),
+    (N_("&Ver"), N_("Ordenar archivos por…"), "sort", None, "Set SORTBY=sortlist", False),
+    (N_("&Ver"), N_("Ordenar carpetas por…"), "foldersort", None, "Set FOLDERSORTBY=sortlist", False),
+    (N_("&Ver"), N_("Ordenar por separado carpetas y archivos"), "separatesort", None, "Set SEPARATESORT=Toggle", False),
     (N_("&Ver"), N_("Formato de carpeta…"), "detailsmode", None, "Set FOLDERFORMAT=menu", False),
     (N_("&Ver"), N_("Bloqueo de navegación"), None, None, "Set NAVLOCK=Toggle", False),
     (N_("&Ver"), N_("Calcular tamaños de carpetas"), "getsizes", "Ctrl+Shift+Z", "GetSizes", True),
@@ -1895,6 +1897,10 @@ class MainWindow(ExtraCommands, QMainWindow):
             "Set OPENAUDIO=viewer": lambda: self.config.get("open_audio", "viewer") == "viewer",
             "Set OPENAUDIO=system": lambda: self.config.get("open_audio", "viewer") == "system",
             "Set OPENPDF=Toggle": lambda: self.config.get("open_pdf", "viewer") == "viewer",
+            "Set SEPARATESORT=Toggle": lambda: self.config.get("separate_sort") is True,
+            **{f"Set FOLDERSORTBY={key}": (lambda k=key: self.config.get("separate_sort") is True and self.source.folder_order[0] == k)
+               for key in FOLDER_SORT_COLUMNS},
+            "Set FOLDERSORTREVERSE=Toggle": lambda: self.config.get("separate_sort") is True and self.source.folder_order[1],
             "Set OPENPDF=viewer": lambda: self.config.get("open_pdf", "viewer") == "viewer",
             "Set OPENPDF=system": lambda: self.config.get("open_pdf", "viewer") == "system",
             "Set OPENIMAGES=viewer": lambda: self.config.get("open_images", "viewer") == "viewer",
@@ -1958,6 +1964,9 @@ class MainWindow(ExtraCommands, QMainWindow):
             if command in self._menu_states():
                 action.setCheckable(True)
                 self._checked_menu_actions.append((action, command))
+            if command in COMMAND_TIPS:
+                action.setToolTip(tr(COMMAND_TIPS[command]))
+                menu.setToolTipsVisible(True)
         for menu in menus.values():
             menu.aboutToShow.connect(self._update_menu_checks)
         go_menu = menus["&Ir"]
@@ -2308,7 +2317,10 @@ class MainWindow(ExtraCommands, QMainWindow):
             action = menu.addAction(themed(child.get("icon", "")), label)
             reason = self.commands_unavailable(lines) if lines else tr("sin función")
             action.setEnabled(reason is None)
-            action.setToolTip(tr("No disponible: {reason}", reason=reason) if reason else tr(child.get("tip") or "") or label)
+            tip = child.get("tip") or (COMMAND_TIPS.get(lines[0]) if lines else None)
+            action.setToolTip(tr("No disponible: {reason}", reason=reason) if reason else tr(tip or "") or label)
+            if tip:
+                menu.setToolTipsVisible(True)
             if lines and lines[0] in self._menu_states():
                 action.setCheckable(True)
                 self._checked_menu_actions.append((action, lines[0]))
@@ -2486,7 +2498,10 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.set_thumbnail_size(self._thumbnail_size())
         self._apply_previews(view)
         column = self.config.get("default_sort", "type")
-        view.set_default_sort(column if column in DEFAULT_SORTS else "type", self.config.get("default_sort_reverse") is True)
+        folders = self.config.get("default_folder_sort", "name")
+        view.set_default_sort(column if column in DEFAULT_SORTS else "type", self.config.get("default_sort_reverse") is True,
+                              (folders if folders in FOLDER_SORT_COLUMNS else "name", self.config.get("default_folder_sort_reverse") is True))
+        view.set_separate_sort(self.config.get("separate_sort") is True)
         view.set_free_space_shown(not self._general_status_on())  # hasta que se sepa en qué disco está su carpeta
         view.set_column_widths(self.config.get("detail_columns"))
         view.columnsResized.connect(self._remember_columns)
@@ -4323,14 +4338,14 @@ class MainWindow(ExtraCommands, QMainWindow):
             item = menu.addAction(_swatch(color), color, lambda c=color: self.set_folder_color(path, c))
             item.setCheckable(True)
             item.setChecked(color == current)
-        menu.addAction(tr("Otro color…"), lambda: self._pick_folder_color(path, current))
+        menu.addAction(themed("setcolor"), tr("Otro color…"), lambda: self._pick_folder_color(path, current))
         menu.addSeparator()
         subfolders = menu.addAction(tr("También sus subcarpetas"))
         subfolders.setCheckable(True)
         subfolders.setChecked(own["subfolders"] if own else True)
         subfolders.setEnabled(own is not None)
         subfolders.toggled.connect(lambda on: self.set_folder_color(path, own["color"], on) if own else None)
-        remove = menu.addAction(tr("Quitar el color"), lambda: self.set_folder_color(path, None))
+        remove = menu.addAction(themed("close"), tr("Quitar el color"), lambda: self.set_folder_color(path, None))
         remove.setEnabled(own is not None)
         if inherited is not None:
             note = menu.addAction(tr("Tiene el color de {folder}", folder=inherited["path"]))
@@ -5056,6 +5071,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.model.remote_previews = sftp.previews(self.config)
             view.set_single_click(self.config.get("single_click") is True)
             view.set_resort_on_change(self.config.get("resort_on_change") is True)
+            view.set_separate_sort(self.config.get("separate_sort") is True)
             view.set_list_name_limit(self._list_name_limit())
             view.set_thumbnail_size(self._thumbnail_size())
             self._apply_previews(view)
@@ -5511,9 +5527,9 @@ class MainWindow(ExtraCommands, QMainWindow):
         path = entry.path
         menu.open_with_first = first = self._internal_viewer_choice(view, entry)
         if windows_shell.AVAILABLE and first is None:
-            action = menu.addAction(tr(context_menu.OPEN_WITH), lambda: self._open_with_dialog(path))
+            action = menu.addAction(themed("openwith"), tr(context_menu.OPEN_WITH), lambda: self._open_with_dialog(path))
         else:
-            programs = menu.addMenu(tr(context_menu.OPEN_WITH))
+            programs = menu.addMenu(themed("openwith"), tr(context_menu.OPEN_WITH))
             programs.aboutToShow.connect(lambda: self._fill_open_with(programs, path, first))
             action = programs.menuAction()
         action.setEnabled(enabled)
@@ -5587,11 +5603,11 @@ class MainWindow(ExtraCommands, QMainWindow):
             self._add_thumbnail_size_menu(menu, getattr(view.thumbs, "thumb_size", None))
         menu.addSeparator()
         add(tr("Copiar"), "Clipboard COPY", not on_server, "copy")
-        add(tr("Cortar"), "Clipboard CUT", local)
+        add(tr("Cortar"), "Clipboard CUT", local, "cut")
         menu.addSeparator()
         add(tr("Copiar a destino"), "Copy", self.dest is not None, "copy")
         add(tr("Mover a destino"), "Copy MOVE", self.dest is not None and not in_archive, "move")
-        add(tr("Duplicar aquí"), "Copy HERE", not in_archive)
+        add(tr("Duplicar aquí"), "Copy HERE", not in_archive, "duplicate")
         menu.addSeparator()
         add(tr("Renombrar"), "Rename" if len(entries) == 1 else "Rename ADVANCED", not in_archive and (len(entries) == 1 or not on_server), "rename")
         add(tr("Enviar a la papelera"), "Delete", local, "delete")
@@ -5600,34 +5616,34 @@ class MainWindow(ExtraCommands, QMainWindow):
         if any(archive.is_archive_file(e.path) for e in entries):
             # Las mismas tres maneras que ofrece KDE en su menú, y además la de un programa de dos paneles: en el otro.
             extract = menu.addMenu(themed("extract"), tr("Extraer"))
-            self._add_command(extract, tr("Extraer archivo comprimido aquí"), "Extract HERE SUBFOLDER=no", not in_archive)
-            self._add_command(extract, tr("Extraer archivo comprimido en…"), "Extract TO SUBFOLDER=auto")
-            self._add_command(extract, tr("Extraer archivo comprimido aquí, autodetectar subcarpeta"), "Extract HERE SUBFOLDER=auto", not in_archive)
+            self._add_command(extract, tr("Extraer archivo comprimido aquí"), "Extract HERE SUBFOLDER=no", not in_archive, "extract")
+            self._add_command(extract, tr("Extraer archivo comprimido en…"), "Extract TO SUBFOLDER=auto", icon="makedir")
+            self._add_command(extract, tr("Extraer archivo comprimido aquí, autodetectar subcarpeta"), "Extract HERE SUBFOLDER=auto", not in_archive, "extract")
             extract.addSeparator()
-            self._add_command(extract, tr("Extraer en destino"), "Extract", self.dest is not None)
+            self._add_command(extract, tr("Extraer en destino"), "Extract", self.dest is not None, "sendright")
         add(tr("Comprimir en ZIP…"), "Archive", local, "addtozip")
         if sys.platform != "win32":
             add(tr("Comprimir en TAR.GZ…"), "Archive FORMAT=tar.gz", local, "addtozip")
         if images and local:
             tools = menu.addMenu(themed("show"), tr("Imagen"))
-            self._add_command(tools, tr("Convertir…"), "Image CONVERT")
-            self._add_command(tools, tr("Girar 90° a la derecha"), "Image ROTATE=90 HERE REPLACE PRESERVEDATE")
-            self._add_command(tools, tr("Girar 90° a la izquierda"), "Image ROTATE=270 HERE REPLACE PRESERVEDATE")
+            self._add_command(tools, tr("Convertir…"), "Image CONVERT", icon="convert")
+            self._add_command(tools, tr("Girar 90° a la derecha"), "Image ROTATE=90 HERE REPLACE PRESERVEDATE", icon="rotateright")
+            self._add_command(tools, tr("Girar 90° a la izquierda"), "Image ROTATE=270 HERE REPLACE PRESERVEDATE", icon="rotateleft")
         sounds = [e for e in entries if not e.is_dir and e.extension in AUDIO_EXTENSIONS]
         videos = [e for e in entries if not e.is_dir and e.extension in VIDEO_EXTENSIONS]
         if (sounds or videos) and local:
             tools = menu.addMenu(themed("openaudio"), tr("Audio"))
             if len(sounds) == 1 and not videos:
-                self._add_command(tools, tr("Abrir en el editor de audio"), "Audio EDIT")
-            self._add_command(tools, tr("Convertir…") if sounds else tr("Guardar el audio…"), "Audio CONVERT")
+                self._add_command(tools, tr("Abrir en el editor de audio"), "Audio EDIT", icon="openaudio")
+            self._add_command(tools, tr("Convertir…") if sounds else tr("Guardar el audio…"), "Audio CONVERT", icon="convert" if sounds else "save")
         if files and local:
-            hashes = menu.addMenu(tr("Calcular hash"))
+            hashes = menu.addMenu(themed("hash"), tr("Calcular hash"))
             for algorithm in fsops.HASH_ALGORITHMS:
                 self._add_command(hashes, algorithm, f"GetSizes HASH={algorithm}")
         if folders and local:
             add(tr("Calcular tamaño"), "GetSizes", icon="getsizes")
         menu.addSeparator()
-        add(tr("Copiar rutas como texto"), "Clipboard COPYNAMES")
+        add(tr("Copiar rutas como texto"), "Clipboard COPYNAMES", icon="copypath")
         add(tr("Atributos…"), "SetAttr", local, "setattr")
         add(tr("Propiedades"), "Properties", not on_server, "properties")
         menu = self._arrange_menu(menu, context_menu.FILE)
@@ -5683,7 +5699,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         local = not in_archive and not on_server  # lo que solo se hace con carpetas del equipo
         menu = QMenu(self)
         add = lambda *args, **kwargs: self._add_command(menu, *args, **kwargs)
-        add(tr("Pegar"), "Clipboard PASTE", bool(clipboard.read_files()[0]) and not in_archive)
+        add(tr("Pegar"), "Clipboard PASTE", bool(clipboard.read_files()[0]) and not in_archive, "paste")
         menu.addSeparator()
         add(tr("Nueva carpeta"), "CreateFolder", not in_archive, "makedir")
         add(tr("Nuevo archivo de texto"), "CreateFile" if on_server else "FileType NEW=.txt", not in_archive, "newtextfile")
@@ -5698,7 +5714,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             item.setChecked(view.view_mode == mode)
         if view.view_mode == "thumbnails":
             self._add_thumbnail_size_menu(menu, getattr(view.thumbs, "thumb_size", None))
-        order = menu.addMenu(tr("Ordenar por"))
+        order = menu.addMenu(themed("sort"), tr("Ordenar archivos por"))
         current, descending = self.current_sort(view)
         for label, key in ((tr("Nombre"), "name"), (tr("Tamaño"), "size"), (tr("Tipo"), "type"), (tr("Modificación"), "modified"),
                            (tr("Atributos"), "attrs")):
@@ -5709,12 +5725,13 @@ class MainWindow(ExtraCommands, QMainWindow):
         reverse = self._add_command(order, tr("Invertir el orden"), "Set SORTREVERSE=Toggle")
         reverse.setCheckable(True)
         reverse.setChecked(descending)
+        self.fill_folder_sort_menu(menu.addMenu(themed("foldersort"), tr("Ordenar carpetas por")), view)
         view.fill_columns_menu(menu.addMenu(tr("Columnas")))
         view.fill_format_menu(menu.addMenu(themed("detailsmode"), tr("Formato de carpeta")))
         flat = add(tr("Vista plana"), "Set FLATVIEW=Toggle", local, "flat")
         flat.setCheckable(True)
         flat.setChecked(view.flat)
-        hidden = add(tr("Mostrar ocultos"), "Set HIDDEN=Toggle")
+        hidden = add(tr("Mostrar ocultos"), "Set HIDDEN=Toggle", True, "treehidden")
         hidden.setCheckable(True)
         hidden.setChecked(bool(self.config.get("show_hidden", False)))
         menu.addSeparator()
@@ -5738,9 +5755,10 @@ class MainWindow(ExtraCommands, QMainWindow):
             self._add_share_menu(menu, view.path, self._shareable(view.path), "Set SHARE=Folder")
         add(tr("Abrir terminal aquí"), "CLI DOSPROMPT", not in_archive and not remote.is_remote(view.path), "terminal")
         add(tr("Añadir a favoritos"), "Favorites ADDDIALOG", icon="favoritesadd")
-        menu.addAction(tr("Copiar la ruta de esta carpeta"), lambda: QApplication.clipboard().setText(view.path))
+        menu.addAction(themed("copypath"), tr("Copiar la ruta de esta carpeta"), lambda: QApplication.clipboard().setText(view.path))
         if view.path != COMPUTER_PATH and not is_results(view.path) and archive.split_archive_path(view.path) is None:
-            colors_menu = menu.addMenu(_swatch(folder_colors.color_for(self.config.get(folder_colors.KEY), view.path)), tr("Color de esta carpeta"))
+            color = folder_colors.color_for(self.config.get(folder_colors.KEY), view.path)
+            colors_menu = menu.addMenu(_swatch(color) if color else themed("setcolor"), tr("Color de esta carpeta"))
             self.build_folder_color_menu(view.path, colors_menu)
         menu.addSeparator()
         add(tr("Propiedades de esta carpeta"), "Properties CURRENT", local, "properties")

@@ -11,7 +11,7 @@ from . import favorites
 from .i18n import AUTO, LANGUAGE_FOLDER, N_, tr
 from .pane_colors import DEFAULT_SCHEME, adopt_old_colors
 
-CONFIG_VERSION = 27
+CONFIG_VERSION = 28
 PORTABLE_MARKER = "portable.txt"
 VISIT_POINTS = 3
 
@@ -75,6 +75,10 @@ TORRENT_MARKS_COMMAND = "Set TORRENTMARKS=Toggle"
 OPEN_VIDEOS_COMMAND = "Set OPENVIDEOS=Toggle"
 OPEN_IMAGES_COMMAND = "Set OPENIMAGES=Toggle"
 OPEN_AUDIO_COMMAND = "Set OPENAUDIO=Toggle"
+SEPARATE_SORT_COMMAND = "Set SEPARATESORT=Toggle"
+SEPARATE_SORT_TIP = N_("Activado: las carpetas tienen su propio orden y los archivos, el de la columna elegida. Desactivado: las carpetas siguen el mismo orden que los archivos")
+# La ayuda de una orden en los menús, también si el botón se guardó sin ella.
+COMMAND_TIPS = {SEPARATE_SORT_COMMAND: SEPARATE_SORT_TIP}
 VIDEO_ORIENTATION_BUTTONS = ("rotate_left", "rotate_right", "flip_h", "flip_v")
 DISK_USAGE_COMMAND = "DiskUsage"
 OLD_SIZES_COMMAND = "GetSizes"
@@ -155,6 +159,15 @@ DEFAULT_TOOLBAR = [
              _item(N_("Miniaturas"), "thumbnails", "Set VIEW=Thumbnails"),
          ]),
     _btn(N_("Abrir con un clic"), "singleclick", SINGLE_CLICK_COMMAND, N_("Abrir archivos y carpetas con un clic (y seleccionar con la marca + de su icono) o con doble clic")),
+    _btn(N_("Orden separado"), "separatesort", SEPARATE_SORT_COMMAND,
+         N_("Ordenar las carpetas por su cuenta (por ejemplo, por nombre) y los archivos por la columna elegida; sin él, las carpetas siguen el orden de los archivos"), [
+             {**_item(N_("Ordenar por separado carpetas y archivos"), "separatesort", SEPARATE_SORT_COMMAND), "tip": SEPARATE_SORT_TIP},
+             _item(N_("Carpetas por nombre"), "foldersort", "Set FOLDERSORTBY=name"),
+             _item(N_("Carpetas por tamaño"), "foldersort", "Set FOLDERSORTBY=size"),
+             _item(N_("Carpetas por modificación"), "foldersort", "Set FOLDERSORTBY=modified"),
+             _item(N_("Carpetas por atributos"), "foldersort", "Set FOLDERSORTBY=attrs"),
+             _item(N_("Invertir el orden de las carpetas"), "foldersort", "Set FOLDERSORTREVERSE=Toggle"),
+         ]),
     _btn(N_("Vista dual"), "dualdisplay", "Set DUAL=Toggle", N_("Mostrar u ocultar el segundo panel")),
     _btn(N_("Panel de metadatos"), "metapane", METADATA_TOGGLE_COMMAND, N_("Mostrar u ocultar los metadatos (Ctrl+Mayús+M)")),
     _btn(N_("Panel de visualización"), "viewerpane", VIEWER_TOGGLE_COMMAND, N_("Mostrar u ocultar el visor (F3)")),
@@ -234,6 +247,9 @@ DEFAULTS: dict = {
     "git_marks": True,  # en la lista, el estado de git de cada archivo y carpeta
     "default_sort": "type",  # con qué orden empieza cada pestaña: type, name, size o modified (las carpetas, siempre primero)
     "default_sort_reverse": False,
+    "separate_sort": False,  # las carpetas con su propio orden (el de default_folder_sort al abrir una pestaña) y los archivos con el de la cabecera
+    "default_folder_sort": "name",  # name, size, modified o attrs
+    "default_folder_sort_reverse": False,
     "remember_folder_views": True,  # la vista y el orden de cada carpeta
     "folder_views": {},  # ruta: su formato, {"view", "sort", "reverse", "columns", "order", "widths"}; de versiones anteriores, [vista, columna, al revés]
     "folder_type_formats_on": True,  # una carpeta sin formato propio usa el de su tipo: imágenes, música, vídeos o documentos
@@ -526,6 +542,16 @@ def _add_open_audio_button(stored: dict) -> None:
     toolbar.insert(videos, next(json.loads(json.dumps(item)) for item in DEFAULT_TOOLBAR if _runs(item, OPEN_AUDIO_COMMAND)))
 
 
+def _add_separate_sort_button(stored: dict) -> None:
+    """Detrás del de abrir con un clic, o del de modo de visualización, o al final: el de ordenar por separado carpetas y archivos."""
+    toolbar = stored.get("toolbar")
+    if not isinstance(toolbar, list) or any(_runs(item, SEPARATE_SORT_COMMAND) for item in toolbar):
+        return
+    modes = next((pos + 1 for command in (SINGLE_CLICK_COMMAND, VIEW_MODES_COMMAND)
+                  for pos, item in enumerate(toolbar) if _runs(item, command)), len(toolbar))
+    toolbar.insert(modes, next(json.loads(json.dumps(item)) for item in DEFAULT_TOOLBAR if _runs(item, SEPARATE_SORT_COMMAND)))
+
+
 def _add_verified_copy(stored: dict) -> None:
     """En el menú del botón Copiar, detrás de «Duplicar aquí»: copiar comprobando la copia."""
     toolbar = stored.get("toolbar")
@@ -721,6 +747,8 @@ class Config:
             _move_single_click_button(stored)
         if version < 27:
             _add_open_audio_button(stored)
+        if version < 28:
+            _add_separate_sort_button(stored)
         if version < 17:
             stored.pop("find_window_geometry", None)  # era de otra forma de colocar el panel, con otras medidas
         if version < 15:

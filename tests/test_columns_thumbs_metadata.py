@@ -1335,4 +1335,4 @@ def test_open_audio_button_sits_right_before_the_videos_one_and_switches(window,
     (tmp_path / "config.json").write_text(json.dumps({"config_version": 26, "toolbar": [{"label": "Mío", "commands": ["Go UP"]}, video]}),
                                           encoding="utf-8")
     stored = [(item.get("commands") or [None])[0] for item in Config(str(tmp_path))["toolbar"]]
-    assert stored == ["Go UP", OPEN_AUDIO_COMMAND, OPEN_VIDEOS_COMMAND]
+    assert stored == ["Go UP", OPEN_AUDIO_COMMAND, OPEN_VIDEOS_COMMAND, "Set SEPARATESORT=Toggle"]

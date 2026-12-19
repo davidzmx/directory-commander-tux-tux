@@ -97,12 +97,15 @@ def _insert_open_with(menu: QMenu, shell, item: ShellItem, place, on_error, firs
         item = replace(item, label=tr(OPEN_WITH))
     if first is None or item.submenu:
         _insert_items(menu, shell, [item], place, on_error, first)
-        return
-    submenu = QMenu(item.label, menu)
-    first(submenu)
-    action = submenu.addAction(tr("Elegir otra aplicación…"))
-    action.triggered.connect(lambda _checked=False, command=item.command: _invoke(shell, command, on_error))
-    menu.insertMenu(place, submenu)
+        inserted = menu.actions()[menu.actions().index(place) - 1]
+    else:
+        submenu = QMenu(item.label, menu)
+        first(submenu)
+        action = submenu.addAction(tr("Elegir otra aplicación…"))
+        action.triggered.connect(lambda _checked=False, command=item.command: _invoke(shell, command, on_error))
+        inserted = menu.insertMenu(place, submenu)
+    if inserted.icon().isNull():  # Windows no le da icono: se queda con el del programa
+        inserted.setIcon(place.icon())
 
 
 def _fill_submenu(submenu: QMenu, shell, item: ShellItem, on_error, first=None) -> None:
