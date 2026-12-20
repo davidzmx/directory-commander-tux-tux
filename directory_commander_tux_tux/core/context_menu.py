@@ -26,7 +26,7 @@ DEFAULT_LAYOUTS: dict[str, list[str]] = {
            N_("Renombrar"), N_("Enviar a la papelera"), N_("Eliminar definitivamente"), SEPARATOR,
            N_("Extraer"), N_("Comprimir en ZIP…"), N_("Comprimir en TAR.GZ…"), N_("Imagen"), N_("Audio"), N_("Calcular hash"), N_("Calcular tamaño"), SEPARATOR,
            SHELL_ITEMS, SEPARATOR,
-           N_("Atributos…"), N_("Propiedades")],
+           N_("Color de esta carpeta"), N_("Estilo"), N_("Etiquetas"), N_("Atributos…"), N_("Propiedades")],
 }
 
 
@@ -52,6 +52,13 @@ _PREVIOUS_DEFAULTS: dict[str, list[list[str]]] = {
          "Copiar a destino", "Mover a destino", "Duplicar aquí", SEPARATOR,
          "Renombrar", "Enviar a la papelera", "Eliminar definitivamente", SEPARATOR,
          "Extraer", "Comprimir en ZIP…", "Imagen", "Calcular hash", "Calcular tamaño", SEPARATOR,
+         SHELL_ITEMS, SEPARATOR,
+         "Atributos…", "Propiedades"],
+        ["Abrir", OPEN_WITH, "Editar Markdown", "Ver JSON", BROWSE_ARCHIVE, "Abrir en una pestaña nueva", "Añadir a favoritos", "Compartir esta carpeta en la red…", "Ver imágenes", THUMBNAIL_SIZE, SEPARATOR,
+         "Copiar", "Copiar rutas como texto", "Cortar", SEPARATOR,
+         "Copiar a destino", "Mover a destino", "Duplicar aquí", SEPARATOR,
+         "Renombrar", "Enviar a la papelera", "Eliminar definitivamente", SEPARATOR,
+         "Extraer", "Comprimir en ZIP…", "Comprimir en TAR.GZ…", "Imagen", "Audio", "Calcular hash", "Calcular tamaño", SEPARATOR,
          SHELL_ITEMS, SEPARATOR,
          "Atributos…", "Propiedades"],
     ],

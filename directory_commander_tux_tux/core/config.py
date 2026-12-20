@@ -7,7 +7,7 @@ import shutil
 import sys
 
 from .. import APP_ID
-from . import favorites
+from . import favorites, file_tags, file_type_colors
 from .i18n import AUTO, LANGUAGE_FOLDER, N_, tr
 from .pane_colors import DEFAULT_SCHEME, adopt_old_colors
 
@@ -255,6 +255,13 @@ DEFAULTS: dict = {
     "folder_type_formats_on": True,  # una carpeta sin formato propio usa el de su tipo: imágenes, música, vídeos o documentos
     "folder_type_formats": {},  # tipo de carpeta: su formato
     "detail_columns": {},  # los anchos elegidos a mano en la vista de detalles
+    "file_type_colors_on": False,  # el nombre de cada archivo del color de su tipo (core/file_type_colors.py)
+    "file_type_colors": file_type_colors.DEFAULT_RULES,  # las reglas, en su orden
+    "file_tags": file_tags.DEFAULT_TAGS,  # las etiquetas que se ofrecen, {"name", "color", "icon"}, en su orden (core/file_tags.py)
+    "file_styles_whole_row": False,
+    "file_saved_styles": [],  # los estilos propios guardados con nombre, {"name", "style"}: salen los primeros en el menú «Estilo»  # en detalles, el estilo propio de un archivo en toda la fila (core/file_styles.py)
+    "folder_colors_icons": True,  # el icono de una carpeta con color propio, teñido de ese color (no el de sus subcarpetas)
+    "file_tags_color_names": False,  # el nombre de un archivo con etiqueta, del color de la primera; manda sobre el de su tipo
     "lock_bars": False,
     "full_row_select": False,
     "hover_info": True,

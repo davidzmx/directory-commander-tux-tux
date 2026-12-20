@@ -1,6 +1,6 @@
 # Colores por tipo de archivo
 
-Propuesta guardada para implementar más adelante.
+Hecho: `core/file_type_colors.py`, `ui/file_colors_pages.py` y `FileModel.name_color`. Lo que sigue es la propuesta con la que se hizo; las diferencias: los patrones también se pueden separar con «,», y si el archivo tiene etiqueta y está activado «Pintar el nombre del color de su etiqueta», manda la etiqueta. Lo de colorear toda la fila de detalles no se hizo.
 
 ## Qué hay ahora
 

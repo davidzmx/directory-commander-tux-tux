@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
-from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_names, tab_settings, windows_shell
+from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_styles, file_tags, file_type_colors, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_names, tab_settings, windows_shell
 from ..core.config import (COMMAND_TIPS, COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            TORRENT_MARK_KINDS, VIDEO_THUMBNAILS, Config, clamp_setting)
 from ..core.fsops import Answer, Collision, OpResult
@@ -48,11 +48,14 @@ from .queue_dialog import QueueDialog
 from .protected_dialog import ProtectedDialog
 from .icons import app_icon, themed
 from .image_viewer import ImageViewer
-from .model import IMAGE_EXTENSIONS, folder_icon
+from .model import IMAGE_EXTENSIONS, TAG_FILTER_PREFIX, folder_icon
 from .multimedia import unavailable_reason
 from .share import DEFAULTS_KEY as SHARE_DEFAULTS_KEY, ShareDialog, ShareManager, SharesPanel, SharesWindow, profile_label, profile_password, store_profile_password
 from .share import in_window as shares_in_window
 from .folder_colors_page import swatch as _swatch
+from .tag_icons import tag_icon
+from .tinted import tinted
+from .file_colors_pages import style_swatch
 from .share import profiles as share_profiles
 from .preview import MetadataPanel, PreviewPane
 from .pane_frame import FramedSplitter
@@ -539,7 +542,10 @@ class PaneGroup(QTabWidget):
             return themed("share", LED_GREEN if self.window_._led_lit else LED_DIM_GREEN)
         if not self.settings["show_icons"]:
             return QIcon()
-        return themed("search" if is_results(view.path) else "gomycomputer" if view.path == COMPUTER_PATH else "folder")
+        if is_results(view.path) or view.path == COMPUTER_PATH:
+            return themed("search" if is_results(view.path) else "gomycomputer")
+        color = self.window_.folder_icon_colors().get(folder_colors.key_of(view.path))
+        return tinted(themed("folder"), color) if color else themed("folder")
 
     def update_leds(self, lit: bool) -> None:
         """El foquito de las pestañas conectadas a un servidor. Sin conexión viva no hay foquito: Qt reserva el sitio de un botón aunque esté oculto.
@@ -813,6 +819,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.config = config or Config()
+        file_tags.use(os.path.join(self.config.directory, file_tags.DB_NAME))  # la lista propia, donde el archivo no puede guardarlas
+        file_styles.use(os.path.join(self.config.directory, file_styles.DB_NAME))
         self._temp_dirs: list[str] = []
         self._connecting: set[str] = set()  # servidores a los que se está conectando por una dirección escrita a mano
         self.remote_files = sftp.RemoteFiles(self)
@@ -1038,7 +1046,9 @@ class MainWindow(ExtraCommands, QMainWindow):
             self.general_info.setText(tr("Seleccionados: {counts}", counts=counts) if selected else counts)
         flags = []
         if view.model.filter_text or view.model.content_types:
-            flags.append(tr("Filtro: {filter}", filter=", ".join(part for part in (view.model.filter_text, *view.model.content_types) if part)))
+            shown = (tr("etiqueta {name}", name=key[len(TAG_FILTER_PREFIX):]) if key.startswith(TAG_FILTER_PREFIX)
+                     else tr("con estilo propio") if key == file_styles.STYLE_FILTER_KEY else key for key in view.model.content_types)
+            flags.append(tr("Filtro: {filter}", filter=", ".join(part for part in (view.model.filter_text, *shown) if part)))
         if view.show_hidden:
             flags.append(tr("Ocultos visibles"))
         self.general_flags.setText(" · ".join(flags))
@@ -1096,6 +1106,7 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     def _apply_theme_everywhere(self) -> None:
         self._apply_theme_globals()
+        self._apply_name_colors()
         self._build_toolbar()
         self._build_style_bar()
         self._refresh_location_icons()
@@ -1226,6 +1237,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._tree_hidden_buttons: list[QToolButton] = []
         self.tree = FolderTree(self._tree_shows_hidden())
         self.tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
+        self.tree.set_folder_icon_colors(self.folder_icon_colors())
         self.tree.pathActivated.connect(self._tree_path_activated)
         self.tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.source, paths, target, move))
         self.tree.filesDroppedMenu.connect(lambda paths, target, move: self._files_dropped_menu(self.source, paths, target, move))
@@ -1352,6 +1364,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         """El árbol propio de un lado, para los estilos de doble árbol. Actúa siempre sobre el panel de su lado."""
         tree = FolderTree(self._tree_shows_hidden())
         tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
+        tree.set_folder_icon_colors(self.folder_icon_colors())
         # Busca su número cada vez: al cerrar otro panel puede cambiar.
         tree.pathActivated.connect(lambda path: self._pane_tree_activated(self.pane_trees.index(tree), path))
         tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.groups[self.pane_trees.index(tree)].current, paths, target, move))
@@ -2433,6 +2446,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             self.content_box.add_option(name, key)
         self.content_box.setMinimumWidth(150)
         self.content_box.set_checked_keys(())
+        self._fill_tag_filter()
         self.content_box.checkedChanged.connect(self._content_type_chosen)
         self._content_actions = [own_action(type_label), own_action(self.content_box)]
         self._refresh_location_icons()
@@ -2472,6 +2486,172 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.source.model.set_content_types(keys)
         if "torrent_complete" in keys:
             self.source._read_torrent_states(force=True)
+        self.source._update_status()
+
+    # --- colores de los nombres y etiquetas ---
+    def _apply_name_colors(self, views=None) -> None:
+        """Los colores por tipo, ya ajustados al tema, y las etiquetas definidas, a cada panel (o a esos)."""
+        t = theme.current()
+        type_colors = file_type_colors.for_config(self.config, t.name == "dark", t.list_source, t.text)
+        tags, color_names = self.config.get(file_tags.KEY), self.config.get(file_tags.COLOR_NAMES_KEY) is True
+        whole_row = self.config.get(file_styles.WHOLE_ROW_KEY) is True
+        for view in self.all_views() if views is None else views:
+            view.model.set_name_colors(type_colors, tags, color_names)
+            view.model.set_styles_whole_row(whole_row)
+        if views is None and hasattr(self, "content_box"):
+            self._fill_tag_filter()
+
+    def _fill_tag_filter(self) -> None:
+        """Una opción por etiqueta en el filtro de contenido, detrás de los tipos, y la de lo que tiene estilo propio."""
+        self.content_box.replace_options(TAG_FILTER_PREFIX, [(tr("Etiqueta: {name}", name=tag["name"]), TAG_FILTER_PREFIX + tag["name"],
+                                                              tag_icon(tag["icon"], tag["color"]))
+                                                             for tag in file_tags.clean(self.config.get(file_tags.KEY))])
+        self.content_box.replace_options(file_styles.STYLE_FILTER_KEY, [(tr("Con estilo propio"), file_styles.STYLE_FILTER_KEY)])
+
+    def _add_style_menu(self, menu: QMenu, entries: list) -> None:
+        """Estilo propio de lo seleccionado: una combinación lista, solo un color (conserva la negrita y lo demás) o a medida."""
+        store = file_styles.store()
+        paths = [entry.path for entry in entries if file_tags.can_have_tags(entry.path)]
+        styles_menu = menu.addMenu(themed("textstyle"), tr("Estilo"))
+        if store is None or not paths:
+            styles_menu.setEnabled(False)
+            return
+        try:
+            current = {path: store.read(path) for path in paths}
+        except OSError:
+            current = {path: "" for path in paths}
+        shared = next(iter(current.values())) if len(set(current.values())) == 1 else None
+        t = theme.current()
+        saved = file_styles.clean_saved(self.config.get(file_styles.SAVED_KEY))
+        # Primero los guardados con nombre, luego las combinaciones de serie.
+        for label, style in [(item["name"], item["style"]) for item in saved] + [(tr(label), style) for label, style in file_styles.PRESETS]:
+            action = styles_menu.addAction(label, lambda st=style: self.set_paths_style({path: st for path in paths}))
+            found = file_styles.parts(style)
+            font = action.font()
+            font.setBold(found["bold"])
+            font.setItalic(found["italic"])
+            font.setUnderline(found["underline"])
+            font.setStrikeOut(found["strike"])
+            action.setFont(font)
+            action.setIcon(style_swatch(style))
+            action.setCheckable(True)
+            action.setChecked(shared == style)
+            if saved and label == saved[-1]["name"] and style == saved[-1]["style"]:
+                styles_menu.addSeparator()
+        styles_menu.addSeparator()
+        for color, label in file_styles.COLORS:
+            action = styles_menu.addAction(_swatch(file_type_colors.readable(color, t.panel, t.text)), tr(label),
+                                           lambda c=color: self.set_paths_style({path: file_styles.with_color(style, c) for path, style in current.items()}))
+            action.setCheckable(True)
+            action.setChecked(shared is not None and file_styles.parts(shared)["color"] == color)
+        styles_menu.addAction(themed("setcolor"), tr("Otro color…"), lambda: self._choose_style_color(current))
+        styles_menu.addAction(themed("prefs"), tr("Personalizar…"), lambda: self._customize_style(current))
+        styles_menu.addSeparator()
+        reset = styles_menu.addAction(themed("delete"), tr("Quitar el estilo"), lambda: self.set_paths_style({path: "" for path in paths}))
+        reset.setEnabled(any(current.values()))
+
+    def _choose_style_color(self, current: dict[str, str]) -> None:
+        first = next((file_styles.parts(style)["color"] for style in current.values() if file_styles.parts(style)["color"]), file_styles.COLORS[0][0])
+        from PySide6.QtWidgets import QColorDialog
+
+        chosen = QColorDialog.getColor(QColor(first), self, tr("Color del nombre"))
+        if chosen.isValid():
+            self.set_paths_style({path: file_styles.with_color(style, chosen.name()) for path, style in current.items()})
+
+    def _customize_style(self, current: dict[str, str]) -> None:
+        from .file_colors_pages import StyleDialog
+
+        shared = next(iter(current.values())) if len(set(current.values())) == 1 else ""
+        dialog = StyleDialog(shared, self, on_save=self.save_named_style)
+        if dialog.exec():
+            self.set_paths_style({path: dialog.style() for path in current})
+
+    def save_named_style(self, name: str, style: str) -> None:
+        """Lo guarda con ese nombre para que salga en el menú «Estilo» (si ya existía, lo cambia)."""
+        self.config[file_styles.SAVED_KEY] = file_styles.with_saved(self.config.get(file_styles.SAVED_KEY), name, style)
+        self.config.save()
+
+    def set_paths_style(self, changes: dict[str, str]) -> None:
+        """Guarda el estilo de esas rutas y repinta los paneles en que se ven."""
+        store = file_styles.store()
+        if store is None or not changes:
+            return
+        try:
+            store.write_many(changes)
+        except OSError as exc:
+            self._report(tr("No se pudo guardar el estilo: {exc}", exc=exc))
+        saved = {path: store.read(path) for path in changes}
+        for view in self.all_views():
+            view.model.update_styles(saved)
+        self.source._update_status()
+
+    def _add_tags_menu(self, menu: QMenu, entries: list) -> None:
+        """Etiquetas de lo seleccionado: marcar una la pone a todos; desmarcarla, si ya la tenían todos, se la quita."""
+        store = file_tags.store()
+        paths = [entry.path for entry in entries if file_tags.can_have_tags(entry.path)]
+        tags_menu = menu.addMenu(themed("filetag"), tr("Etiquetas"))
+        if store is None or not paths:
+            tags_menu.setEnabled(False)
+            return
+        try:
+            current = {path: store.read(path) for path in paths}
+        except OSError:
+            current = {path: () for path in paths}
+        defined = file_tags.clean(self.config.get(file_tags.KEY))
+        known = {tag["name"].casefold() for tag in defined}
+        others = sorted({tag for tags in current.values() for tag in tags if tag.casefold() not in known}, key=str.casefold)
+        palette, symbols = file_tags.colors(defined), file_tags.icons(defined)
+        for name in [tag["name"] for tag in defined] + others:
+            having = sum(1 for tags in current.values() if name.casefold() in {tag.casefold() for tag in tags})
+            text = name if having in (0, len(paths)) else tr("{name} (algunos)", name=name)
+            action = tags_menu.addAction(tag_icon(file_tags.icon_of(name, symbols), file_tags.color_of(name, palette)), text)
+            action.setCheckable(True)
+            action.setChecked(having == len(paths))
+            action.triggered.connect(lambda _checked=False, n=name, everyone=having == len(paths): self.tag_paths(paths, n, not everyone))
+        tags_menu.addSeparator()
+        tags_menu.addAction(themed("plus"), tr("Nueva etiqueta…"), lambda: self._new_tag_for(paths))
+        clear = tags_menu.addAction(themed("delete"), tr("Quitar todas las etiquetas"), lambda: self.set_paths_tags({path: () for path in paths}))
+        clear.setEnabled(any(current.values()))
+
+    def _new_tag_for(self, paths: list[str]) -> None:
+        text, accepted = QInputDialog.getText(self, tr("Nueva etiqueta"), tr("Nombre de la etiqueta:"))
+        name = file_tags.clean_name(text) if accepted else ""
+        if not name:
+            return
+        defined = file_tags.clean(self.config.get(file_tags.KEY))
+        existing = next((tag["name"] for tag in defined if tag["name"].casefold() == name.casefold()), None)
+        if existing is None:
+            used = {tag["color"] for tag in defined}
+            color = next((color for color in folder_colors.PALETTE if color not in used), folder_colors.PALETTE[len(defined) % len(folder_colors.PALETTE)])
+            self.config[file_tags.KEY] = [*defined, {"name": name, "color": color, "icon": ""}]
+            self.config.save()
+            self._apply_name_colors()
+        self.tag_paths(paths, existing or name, True)
+
+    def tag_paths(self, paths: list[str], name: str, on: bool) -> None:
+        """Pone (o quita) esa etiqueta a esas rutas."""
+        store = file_tags.store()
+        if store is None:
+            return
+        wanted = name.casefold()
+        changes = {}
+        for path in paths:
+            tags = tuple(tag for tag in store.read(path) if tag.casefold() != wanted)
+            changes[path] = (*tags, name) if on else tags
+        self.set_paths_tags(changes)
+
+    def set_paths_tags(self, changes: dict[str, tuple[str, ...]]) -> None:
+        """Las guarda y repinta los paneles en que se ven esos archivos."""
+        store = file_tags.store()
+        if store is None or not changes:
+            return
+        try:
+            store.write_many(changes)
+        except OSError as exc:
+            self._report(tr("No se pudieron guardar las etiquetas: {exc}", exc=exc))
+        saved = {path: store.read(path) for path in changes}
+        for view in self.all_views():
+            view.model.update_tags(saved)
         self.source._update_status()
 
     def create_view(self) -> FileView:
@@ -2527,6 +2707,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.loadFailed.connect(lambda v, _message: QTimer.singleShot(0, lambda: self._remote_load_failed(v, v.path)) if remote.is_remote(v.path) else None)
         view.commandRequested.connect(self._view_command)
         view.renamed.connect(self._view_renamed)
+        self._apply_name_colors([view])
+        view.model.set_folder_icon_colors(self.folder_icon_colors())
         return view
 
     def _history_size(self) -> int:
@@ -3727,9 +3909,15 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     def _set_contenttype(self, value: str) -> None:
         """Uno o varios tipos, separados por comas."""
-        keys = [key.strip() for key in value.lower().split(",") if key.strip() not in ("", "none", "off")]
-        for key in keys:
-            if key not in CONTENT_TYPES:
+        keys = [key.strip() for key in value.split(",") if key.strip().lower() not in ("", "none", "off")]
+        defined = {tag["name"].casefold(): tag["name"] for tag in file_tags.clean(self.config.get(file_tags.KEY))}
+        for position, key in enumerate(keys):
+            if key.lower().startswith(TAG_FILTER_PREFIX):  # tag:Revisado, con el nombre como está en la lista de etiquetas
+                name = key[len(TAG_FILTER_PREFIX):].strip()
+                keys[position] = TAG_FILTER_PREFIX + defined.get(name.casefold(), name)
+            elif key.lower() in CONTENT_TYPES or key.lower() == file_styles.STYLE_FILTER_KEY:
+                keys[position] = key.lower()
+            else:
                 raise ValueError(tr("Tipo de contenido desconocido: {value}", value=key))
         self.source.model.set_content_types(keys)
         if "torrent_complete" in keys:
@@ -4292,27 +4480,38 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.set_folder_color(folder_colors.color_for(self.config.get(folder_colors.KEY), view.path))
         for group in self.groups:
             if group.indexOf(view) >= 0:
+                group.setTabIcon(group.indexOf(view), group._tab_icon(view))
                 group.tabBar().update()
 
+    def folder_icon_colors(self) -> dict[str, str]:
+        """Las carpetas cuyo icono se tiñe: las que tienen color propio (no sus subcarpetas), si está la opción."""
+        if self.config.get(folder_colors.ICONS_KEY) is False:
+            return {}
+        return folder_colors.own_colors(self.config.get(folder_colors.KEY))
+
     def _folder_colors_changed(self) -> None:
+        colors = self.folder_icon_colors()
         for view in self.all_views():
+            view.model.set_folder_icon_colors(colors)
             self._apply_folder_color(view)
+        for tree in self.all_trees():
+            tree.set_folder_icon_colors(colors)
 
     def set_folder_color(self, path: str, color: str | None, subfolders: bool | None = None) -> None:
-        """Pone o quita (None) el color de esa carpeta. `subfolders` None conserva lo que tuviera; de serie, también sus subcarpetas."""
+        """Pone o quita (None) el color de esa carpeta. `subfolders` None conserva lo que tuviera; de serie, solo esa carpeta."""
         rules = self.config.get(folder_colors.KEY)
         if color is None:
             rules = folder_colors.without(rules, path)
         else:
             own = folder_colors.own_rule(rules, path)
-            keep = own["subfolders"] if own is not None else True
+            keep = own["subfolders"] if own is not None else False
             rules = folder_colors.with_color(rules, path, color, keep if subfolders is None else subfolders)
         self.config[folder_colors.KEY] = rules
         self._save_config()
         self._folder_colors_changed()
 
     def _set_foldercolor(self, value: str) -> None:
-        """#rrggbb, ese color para la carpeta del panel activo (y sus subcarpetas); Off, quitárselo; Menu, el menú de colores."""
+        """#rrggbb, ese color para la carpeta del panel activo (sus subcarpetas, solo si ya lo tenían así); Off, quitárselo; Menu, el menú de colores."""
         key = value.strip()
         path = self.source.path
         if key.lower() == "menu":
@@ -4327,6 +4526,17 @@ class MainWindow(ExtraCommands, QMainWindow):
         else:
             raise ValueError(tr("Set FOLDERCOLOR admite un color como #e5484d, Off o Menu"))
 
+    @staticmethod
+    def _can_have_folder_color(path: str) -> bool:
+        return path != COMPUTER_PATH and not is_results(path) and archive.split_archive_path(path) is None
+
+    def _add_folder_color_menu(self, menu: QMenu, entry) -> None:
+        """En el clic derecho de una carpeta de la lista: su color, sin tener que entrar en ella."""
+        if not entry.is_dir or entry.is_drive or entry.is_group or entry.in_archive or not self._can_have_folder_color(entry.path):
+            return
+        color = folder_colors.color_for(self.config.get(folder_colors.KEY), entry.path)
+        self.build_folder_color_menu(entry.path, menu.addMenu(_swatch(color) if color else themed("setcolor"), tr("Color de esta carpeta")))
+
     def build_folder_color_menu(self, path: str, menu: QMenu | None = None) -> QMenu:
         """Los colores para esa carpeta, «Otro color…», si vale para sus subcarpetas y quitarlo."""
         menu = menu or QMenu(self)
@@ -4335,14 +4545,15 @@ class MainWindow(ExtraCommands, QMainWindow):
         inherited = folder_colors.rule_for(rules, path) if own is None else None
         current = own["color"] if own else None
         for color in folder_colors.PALETTE:
-            item = menu.addAction(_swatch(color), color, lambda c=color: self.set_folder_color(path, c))
+            item = menu.addAction(_swatch(color), tr(folder_colors.PALETTE_NAMES[color]), lambda c=color: self.set_folder_color(path, c))
+            item.setToolTip(color)
             item.setCheckable(True)
             item.setChecked(color == current)
         menu.addAction(themed("setcolor"), tr("Otro color…"), lambda: self._pick_folder_color(path, current))
         menu.addSeparator()
         subfolders = menu.addAction(tr("También sus subcarpetas"))
         subfolders.setCheckable(True)
-        subfolders.setChecked(own["subfolders"] if own else True)
+        subfolders.setChecked(own["subfolders"] if own else False)
         subfolders.setEnabled(own is not None)
         subfolders.toggled.connect(lambda on: self.set_folder_color(path, own["color"], on) if own else None)
         remove = menu.addAction(themed("close"), tr("Quitar el color"), lambda: self.set_folder_color(path, None))
@@ -5644,6 +5855,11 @@ class MainWindow(ExtraCommands, QMainWindow):
             add(tr("Calcular tamaño"), "GetSizes", icon="getsizes")
         menu.addSeparator()
         add(tr("Copiar rutas como texto"), "Clipboard COPYNAMES", icon="copypath")
+        if len(entries) == 1:
+            self._add_folder_color_menu(menu, entries[0])
+        if local:
+            self._add_style_menu(menu, entries)
+            self._add_tags_menu(menu, entries)
         add(tr("Atributos…"), "SetAttr", local, "setattr")
         add(tr("Propiedades"), "Properties", not on_server, "properties")
         menu = self._arrange_menu(menu, context_menu.FILE)
@@ -5756,7 +5972,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         add(tr("Abrir terminal aquí"), "CLI DOSPROMPT", not in_archive and not remote.is_remote(view.path), "terminal")
         add(tr("Añadir a favoritos"), "Favorites ADDDIALOG", icon="favoritesadd")
         menu.addAction(themed("copypath"), tr("Copiar la ruta de esta carpeta"), lambda: QApplication.clipboard().setText(view.path))
-        if view.path != COMPUTER_PATH and not is_results(view.path) and archive.split_archive_path(view.path) is None:
+        if self._can_have_folder_color(view.path):
             color = folder_colors.color_for(self.config.get(folder_colors.KEY), view.path)
             colors_menu = menu.addMenu(_swatch(color) if color else themed("setcolor"), tr("Color de esta carpeta"))
             self.build_folder_color_menu(view.path, colors_menu)

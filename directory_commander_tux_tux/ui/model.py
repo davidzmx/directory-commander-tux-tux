@@ -9,24 +9,64 @@ from PySide6.QtCore import QAbstractTableModel, QBuffer, QFileInfo, QIODevice, Q
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileIconProvider
 
-from ..core import ai_metadata, archive, file_metadata, fsops, git_tools, media_info, qbittorrent, remote, windows_shell
+from ..core import ai_metadata, archive, file_metadata, file_styles, file_tags, file_type_colors, folder_colors, fsops, git_tools, media_info, qbittorrent, remote, windows_shell
 from ..core.drives import DRIVE_GROUPS
 from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_results, list_dir, matches_content_type, matches_filter,
                             sort_entries)
 from . import clipboard, pdf_render, theme
 from .background import run_bg
 from .drag_drop import path_url
+from .tinted import tinted
 from ..core.i18n import tr
 
 EntryRole = Qt.ItemDataRole.UserRole + 1
 GenerationRole = Qt.ItemDataRole.UserRole + 2  # (prompt, workflow, programa) de una imagen o un vídeo generado con IA, o None
 GitRole = Qt.ItemDataRole.UserRole + 3  # (estado de git, si es el de lo que contiene una carpeta), o None
 TorrentRole = Qt.ItemDataRole.UserRole + 4  # TorrentStatus de qBittorrent para el archivo o carpeta, o None
+StyleBackgroundRole = Qt.ItemDataRole.UserRole + 6  # QColor del fondo del estilo propio, que va solo detrás del nombre, o None
+TagsRole = Qt.ItemDataRole.UserRole + 5  # ((nombre, color, símbolo o ""), ...) de las etiquetas del archivo, en el orden de la lista de etiquetas
+TAG_FILTER_PREFIX = "tag:"  # en el filtro de contenido, «tag:Revisado» deja solo lo que lleva esa etiqueta
+# «Etiquetas» va la última: los anchos guardados y alguna cuenta dependen de la posición de las demás.
 COLUMNS = (("name", tr("Nombre")), ("size", tr("Tamaño")), ("type", tr("Tipo")), ("modified", tr("Modificación")), ("attrs", tr("Atrib")),
            ("free", tr("Espacio Libre")), ("used", tr("Porcentaje Usado")), ("filesystem", tr("Sistema de Archivos")), ("location", tr("Ubicación")),
-           *((key, tr(label)) for key, label in file_metadata.COLUMNS))
+           *((key, tr(label)) for key, label in file_metadata.COLUMNS), ("tags", tr("Etiquetas")))
 _METADATA = set(file_metadata.KEYS)
 COLUMN_KEYS = [key for key, _label in COLUMNS]
+
+
+def read_tags(entries) -> dict[str, tuple[str, ...]]:
+    """Las etiquetas de esos elementos, de los que pueden tenerlas. Lee el disco: desde un hilo de fondo."""
+    store = file_tags.store()
+    if store is None:
+        return {}
+    found = {}
+    for entry in entries:
+        if entry.is_drive or entry.is_group or entry.in_archive or not file_tags.can_have_tags(entry.path):
+            continue
+        tags = store.read(entry.path)
+        if tags:
+            found[entry.path] = tags
+    return found
+
+
+def read_styles(entries) -> dict[str, str]:
+    """Los estilos propios de esos elementos. Lee el disco: desde un hilo de fondo."""
+    store = file_styles.store()
+    if store is None:
+        return {}
+    found = {}
+    for entry in entries:
+        if entry.is_drive or entry.is_group or entry.in_archive or not file_tags.can_have_tags(entry.path):
+            continue
+        style = store.read(entry.path)
+        if style:
+            found[entry.path] = style
+    return found
+
+
+def tags_sort_key(known: dict[str, tuple[str, ...]]):
+    """Por etiquetas: lo que no tiene ninguna, al final; lo demás, por el texto de sus etiquetas."""
+    return lambda entry: (", ".join(known.get(entry.path, ())).casefold() or "\uffff", entry.natkey)
 
 
 def _image_size(path: str) -> tuple[int, int]:
@@ -331,11 +371,156 @@ class FileModel(QAbstractTableModel):
         self.check_mode = False
         self.checked: set[str] = set()
         self.friendly_dates = "off"
+        self._tags: dict[str, tuple[str, ...]] = {}  # ruta: sus etiquetas, leídas al cargar la carpeta
+        self.tag_list: list[dict] = []  # las etiquetas definidas, en su orden: dan el color y cuál manda
+        self._tag_palette: dict[str, str] = {}
+        self._tag_symbols: dict[str, str] = {}
+        self.tag_color_names = False  # el nombre del color de su primera etiqueta
+        self.type_colors = None  # file_type_colors.TypeColors del tema actual, o None si están desactivados
+        self._styles: dict[str, str] = {}  # ruta: su estilo propio («#e03131,bold»), leído al cargar la carpeta
+        self.styles_whole_row = False  # en detalles, el estilo propio en toda la fila y no solo en el nombre
+        self.folder_icon_colors: dict[str, str] = {}  # ruta comparable → color, de las carpetas con color propio y el icono teñido
+        self._readable: dict[tuple, str] = {}
 
     def set_friendly_dates(self, mode: str) -> None:
         self.friendly_dates = mode
         if self._rows:
             self.dataChanged.emit(self.index(0, 3), self.index(len(self._rows) - 1, 3))
+
+    # --- etiquetas y colores de los nombres ---
+    def tags_of(self, entry: Entry) -> tuple[str, ...]:
+        """Las etiquetas de un elemento, en el orden de la lista de etiquetas."""
+        tags = self._tags.get(entry.path)
+        return file_tags.ordered(tags, self.tag_list) if tags else ()
+
+    def name_color(self, entry: Entry, faded: bool = False) -> str | None:
+        """El color del nombre que no es el de serie: el de su primera etiqueta, si se pide, y si no el de su tipo.
+        Lo atenuado (oculto o ignorado por git) sigue atenuado, salvo una regla de tipo que diga lo contrario."""
+        if entry.is_drive or entry.is_group:
+            return None
+        if self.tag_color_names and not faded:
+            tags = self.tags_of(entry)
+            if tags:
+                return file_tags.color_of(tags[0], self._tag_palette)
+        if self.type_colors is not None and not entry.is_dir:
+            found = self.type_colors.match(entry.name)
+            if found and (not faded or found[1]):
+                return found[0]
+        return None
+
+    def style_of(self, entry: Entry) -> str:
+        return self._styles.get(entry.path, "")
+
+    def style_background(self, entry: Entry) -> str | None:
+        found = file_styles.parts(self._styles.get(entry.path, ""))
+        return found["background"] or None
+
+    def style_color(self, entry: Entry, on_background: bool = False) -> str | None:
+        """El color del estilo propio, ajustado al tema para que se lea; el atenuado, si lo pide. None: no fija color.
+        `on_background`: el del nombre, que va sobre el fondo del estilo si tiene; entonces se usa tal cual (o negro o blanco,
+        el que se lea sobre él), porque los dos se eligen juntos."""
+        style = self._styles.get(entry.path)
+        if not style:
+            return None
+        found = file_styles.parts(style)
+        if on_background and found["background"]:
+            return found["color"] or file_styles.text_on(found["background"])
+        t = theme.current()
+        if found["faded"]:
+            return t.dim
+        if not found["color"]:
+            return None
+        key = (found["color"], t.list_source, t.text)
+        if key not in self._readable:
+            self._readable[key] = file_type_colors.readable(found["color"], t.list_source, t.text)
+        return self._readable[key]
+
+    def style_font(self, entry: Entry) -> QFont | None:
+        style = self._styles.get(entry.path)
+        if not style:
+            return None
+        found = file_styles.parts(style)
+        if not any(found[flag] for flag in ("bold", "italic", "underline", "strike")):
+            return None
+        font = QFont()
+        font.setBold(found["bold"])
+        font.setItalic(found["italic"])
+        font.setUnderline(found["underline"])
+        font.setStrikeOut(found["strike"])
+        return font
+
+    def set_folder_icon_colors(self, colors: dict[str, str]) -> None:
+        """Las carpetas con color propio cuyo icono se tiñe (ver `folder_colors.own_colors`). Vacío: ninguna."""
+        if colors != self.folder_icon_colors:
+            self.folder_icon_colors = dict(colors)
+            if self._rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, 0), [Qt.ItemDataRole.DecorationRole])
+
+    def folder_icon_color(self, entry: Entry) -> str | None:
+        if not self.folder_icon_colors or not entry.is_dir or entry.is_drive or entry.is_group or entry.in_archive:
+            return None
+        return self.folder_icon_colors.get(folder_colors.key_of(entry.path))
+
+    def set_styles_whole_row(self, whole_row: bool) -> None:
+        if bool(whole_row) != self.styles_whole_row:
+            self.styles_whole_row = bool(whole_row)
+            if self._rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, len(COLUMNS) - 1))
+
+    def update_styles(self, changes: dict[str, str]) -> None:
+        """Los estilos que se acaban de poner o quitar a esas rutas. Los de otras carpetas no se apuntan."""
+        listed = {entry.path for group in [self._all, *self._children.values()] for entry in group}
+        changes = {path: style for path, style in changes.items() if path in listed}
+        if not changes:
+            return
+        for path, style in changes.items():
+            if style:
+                self._styles[path] = style
+            else:
+                self._styles.pop(path, None)
+        if file_styles.STYLE_FILTER_KEY in self._content_types:
+            self._rebuild()
+            return
+        for path in changes:
+            row = self.row_of(path)
+            if row >= 0:
+                self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+
+    def set_name_colors(self, type_colors, tag_list, tag_color_names: bool) -> None:
+        """Los colores por tipo (ya preparados para el tema) y las etiquetas definidas. Repinta lo que se ve."""
+        self.type_colors = type_colors
+        self.tag_list = file_tags.clean(tag_list)
+        self._tag_palette = file_tags.colors(self.tag_list)
+        self._tag_symbols = file_tags.icons(self.tag_list)
+        self.tag_color_names = bool(tag_color_names)
+        if self._rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, len(COLUMNS) - 1),
+                                  [Qt.ItemDataRole.ForegroundRole, Qt.ItemDataRole.DisplayRole, TagsRole])
+
+    def update_tags(self, changes: dict[str, tuple[str, ...]]) -> None:
+        """Las etiquetas que se acaban de poner o quitar a esas rutas. Las de otras carpetas no se apuntan."""
+        listed = {entry.path for group in [self._all, *self._children.values()] for entry in group}
+        changes = {path: tags for path, tags in changes.items() if path in listed}
+        if not changes:
+            return
+        for path, tags in changes.items():
+            if tags:
+                self._tags[path] = tuple(tags)
+            else:
+                self._tags.pop(path, None)
+        if any(key.startswith(TAG_FILTER_PREFIX) for key in self._content_types) or self._sort_column == "tags":
+            if self._sort_column == "tags":
+                self._resort_all(self._sort_key("tags"))
+            self._rebuild()
+            return
+        for path in changes:
+            row = self.row_of(path)
+            if row >= 0:
+                self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+
+    def known_tags(self) -> set[str]:
+        """Las etiquetas que llevan los archivos leídos, también las que no están en la lista."""
+        return {tag for tags in self._tags.values() for tag in tags}
 
     def set_check_mode(self, enabled: bool) -> None:
         self.layoutAboutToBeChanged.emit()
@@ -389,19 +574,23 @@ class FileModel(QAbstractTableModel):
 
         def work(sink):
             entries = list_dir(path, show_hidden, flat, lambda: sink.is_cancelled)
-            entries = sort_entries(entries, column, reverse, key, folders)
-            children = {}
+            lists = {}
             for folder in expanded:
                 try:
-                    children[folder] = sort_entries(list_dir(folder, show_hidden), column, reverse, key, folders)
+                    lists[folder] = list_dir(folder, show_hidden)
                 except OSError:
                     continue  # la carpeta ya no existe: deja de estar desplegada
+            everything = [entry for group in [entries, *lists.values()] for entry in group] if path != COMPUTER_PATH else []
+            tags, styles = read_tags(everything), read_styles(everything)
+            order = tags_sort_key(tags) if column == "tags" else key
+            entries = sort_entries(entries, column, reverse, order, folders)
+            children = {folder: sort_entries(found, column, reverse, order, folders) for folder, found in lists.items()}
             try:
                 local = not (remote.is_remote(path) or archive.split_archive_path(path))
                 disk = (shutil.disk_usage(path), os.stat(path).st_dev) if local else None
             except OSError:
                 disk = None
-            return entries, children, disk
+            return entries, children, disk, tags, styles
 
         self.path = path
         self._in_archive = path == COMPUTER_PATH or archive.split_archive_path(path) is not None
@@ -414,7 +603,7 @@ class FileModel(QAbstractTableModel):
     def _loaded(self, generation: int, value, previous: dict[str, int] | None = None) -> None:
         if generation != self._generation:
             return
-        entries, children, disk = value
+        entries, children, disk, self._tags, self._styles = value
         if previous:
             known = sorted((entry for entry in entries if entry.path in previous), key=lambda entry: previous[entry.path])
             entries = known + [entry for entry in entries if entry.path not in previous]  # los nuevos, entre sí, en su orden
@@ -514,6 +703,9 @@ class FileModel(QAbstractTableModel):
 
     def _build_plain_rows(self, top: list[Entry]) -> list[Entry]:
         rows: list[Entry] = []
+        # Los tipos se suman entre sí, y las etiquetas entre sí; un tipo y una etiqueta, a la vez: «imágenes con la etiqueta Revisado».
+        wanted_tags = {key[len(TAG_FILTER_PREFIX):].casefold() for key in self._content_types if key.startswith(TAG_FILTER_PREFIX)}
+        styled_only = file_styles.STYLE_FILTER_KEY in self._content_types
 
         def add(entries: list[Entry], depth: int) -> None:
             for entry in entries:
@@ -523,6 +715,10 @@ class FileModel(QAbstractTableModel):
                 if "ai" in self._content_types and not self.has_ai_tags(entry):
                     continue
                 if "torrent_complete" in self._content_types and not self.is_torrent_completed(entry):
+                    continue
+                if wanted_tags and not entry.is_dir and not any(tag.casefold() in wanted_tags for tag in self._tags.get(entry.path, ())):
+                    continue
+                if styled_only and not entry.is_dir and entry.path not in self._styles:
                     continue
                 entry.depth = depth
                 rows.append(entry)
@@ -569,13 +765,20 @@ class FileModel(QAbstractTableModel):
         show_hidden, column, reverse = self.show_hidden, self._sort_column, self._sort_reverse
         key = self._sort_key(column)
         folders = self._folder_order(self.path)
-        run_bg(lambda _s: sort_entries(list_dir(path, show_hidden), column, reverse, key, folders),
-               on_done=lambda children: self._children_loaded(generation, path, children),
+        def work(_sink):
+            found = list_dir(path, show_hidden)
+            tags = read_tags(found)
+            ordered = sort_entries(found, column, reverse, tags_sort_key({**self._tags, **tags}) if column == "tags" else key, folders)
+            return ordered, tags, read_styles(found)
+
+        run_bg(work, on_done=lambda value: self._children_loaded(generation, path, *value),
                on_error=lambda exc: self.renameFailed.emit(str(exc)))
 
-    def _children_loaded(self, generation: int, path: str, children: list[Entry]) -> None:
+    def _children_loaded(self, generation: int, path: str, children: list[Entry], tags: dict | None = None, styles: dict | None = None) -> None:
         if generation != self._generation:
             return
+        self._tags.update(tags or {})
+        self._styles.update(styles or {})
         if not children:  # se ha quedado vacía desde que se miró, o es un comprimido sin nada
             self._childless.add(path)
             self._repaint_names()
@@ -722,6 +925,8 @@ class FileModel(QAbstractTableModel):
                 return entry.filesystem
             if column == "location":
                 return os.path.dirname(entry.path)
+            if column == "tags":
+                return ", ".join(self.tags_of(entry))
             if column in _METADATA:
                 found = self._file_metadata(entry)
                 if found is None:
@@ -738,12 +943,26 @@ class FileModel(QAbstractTableModel):
             return self.git_state(entry)
         if role == TorrentRole and column == "name":
             return self.shown_torrent_state(entry)
+        if role == TagsRole and column == "name":
+            return tuple((name, file_tags.color_of(name, self._tag_palette), file_tags.icon_of(name, self._tag_symbols)) for name in self.tags_of(entry))
         if role == Qt.ItemDataRole.DecorationRole and column == "name":
             icon = self._decoration(entry)
             # Cortado (Ctrl+X): el icono atenuado, como en otros exploradores, hasta que se pega o se copia otra cosa.
             return dimmed(icon) if icon is not None and clipboard.is_cut(entry.path) else icon
+        if role == StyleBackgroundRole:
+            background = self.style_background(entry) if column == "name" else None
+            return QColor(background) if background else None
+        if role == Qt.ItemDataRole.FontRole:
+            return self.style_font(entry) if column == "name" or self.styles_whole_row else None
         if role == Qt.ItemDataRole.ForegroundRole:
-            if entry.hidden or (column == "name" and (self.git_state(entry) or ("",))[0] == "!"):  # lo que git ignora, más tenue
+            styled = self.style_color(entry, column == "name") if column == "name" or self.styles_whole_row else None
+            if styled:
+                return QColor(styled)
+            faded = entry.hidden or (column == "name" and (self.git_state(entry) or ("",))[0] == "!")  # lo que git ignora, más tenue
+            own = self.name_color(entry, faded) if column == "name" else None
+            if own:
+                return QColor(own)
+            if faded:
                 return QColor(theme.current().dim)
             if entry.is_dir and column == "name":
                 return QColor(theme.current().dir_text)
@@ -834,9 +1053,9 @@ class FileModel(QAbstractTableModel):
             thumb = self._thumbnail(entry)
             if thumb is not None:
                 return thumb
-        if windows_shell.AVAILABLE and has_own_icon(entry):
-            return self._own_icon(entry)
-        return icon_for(entry)
+        icon = self._own_icon(entry) if windows_shell.AVAILABLE and has_own_icon(entry) else icon_for(entry)
+        color = self.folder_icon_color(entry)
+        return tinted(icon, color) if color and icon is not None else icon
 
     def repaint_icons(self) -> None:
         self._repaint_names()
@@ -1131,6 +1350,8 @@ class FileModel(QAbstractTableModel):
     # --- columnas de metadatos ---
     def _sort_key(self, column: str):
         """La de una columna de metadatos: lo que aún no se ha leído va con lo que no tiene ese dato."""
+        if column == "tags":
+            return tags_sort_key(self._tags)
         if column not in _METADATA:
             return None
         known = self._metadata

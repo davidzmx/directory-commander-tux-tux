@@ -30,7 +30,7 @@ COMMAND_POINTS = {"createfolder": "create_folder", "delete": "delete", "rename":
 NEED_SELECTION = {"delete", "rename", "setattr", "split", "join"}
 SORT_COLUMNS = {"name": "name", "size": "size", "sizeauto": "size", "sizekb": "size", "disksize": "size",
                 "disksizeauto": "size", "type": "type", "modified": "modified", "date": "modified", "attr": "attrs",
-                "attrs": "attrs", **{key: key for key in folder_formats.METADATA_COLUMNS}}
+                "attrs": "attrs", "tags": "tags", **{key: key for key in folder_formats.METADATA_COLUMNS}}
 MEGABYTE = 1024 * 1024
 
 

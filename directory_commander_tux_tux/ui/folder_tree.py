@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QFileIconProvider, QFrame, QHeaderView, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget, QTreeWidgetItem,
                                QTreeWidgetItemIterator)
 
-from ..core import devices as storage, favorites as favorites_tree, remote
+from ..core import devices as storage, favorites as favorites_tree, folder_colors, remote
 from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, compact_size, format_percent, format_size, has_computer_view, is_results, list_dir
 from ..core.platform_utils import home_dir
 from . import theme
@@ -23,6 +23,7 @@ from .background import run_bg
 from .connection_led import LED_SIZE, paint_led
 from .drag_drop import DropDecider, accept_drop, folder_mime, show_operation, start_drag
 from .icons import themed
+from .tinted import tinted
 from ..core.i18n import tr
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
@@ -32,6 +33,7 @@ ICON_KEY_ROLE = Qt.ItemDataRole.UserRole + 4  # de qué es el icono que lleva: n
 USAGE_ROLE = Qt.ItemDataRole.UserRole + 3  # la parte ocupada de un dispositivo montado, de 0 a 1
 DRIVE_NAME_ROLE = Qt.ItemDataRole.UserRole + 6  # el nombre de una unidad sin su tamaño, para añadírselo o quitárselo
 DRIVE_TOTAL_ROLE = Qt.ItemDataRole.UserRole + 7
+PLAIN_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 8  # lleva el icono de carpeta normal: se tiñe si la carpeta tiene color propio
 DRIVE_ROLE = Qt.ItemDataRole.UserRole + 5  # de una unidad de Windows: (sistema de archivos, tipo), para rehacer su descripción
 USAGE_BAR_HEIGHT = 4
 DISK_FULL = 0.9
@@ -213,6 +215,7 @@ class FolderTree(QTreeWidget):
         self.show_hidden = show_hidden
         self.show_drive_size = False  # el tamaño de cada unidad detrás de su letra: «(C:) (3.64TB)»
         self._disposed = False
+        self._icon_colors: dict[str, str] = {}  # ver set_folder_icon_colors
         self._calls: set = set()
         self._waiting: dict[int, list] = {}
         self._sync_token = 0
@@ -266,6 +269,25 @@ class FolderTree(QTreeWidget):
 
     def _folder_icon(self):
         return _icons.icon(QFileIconProvider.IconType.Folder)
+
+    def _plain_folder(self, item: QTreeWidgetItem) -> None:
+        """Le pone el icono de carpeta, teñido si su carpeta tiene color propio, y lo apunta para cuando cambien los colores."""
+        item.setData(0, PLAIN_FOLDER_ROLE, True)
+        path = item.data(0, PATH_ROLE)
+        color = self._icon_colors.get(folder_colors.key_of(path)) if path else None
+        item.setIcon(0, tinted(self._folder_icon(), color) if color else self._folder_icon())
+
+    def set_folder_icon_colors(self, colors: dict[str, str]) -> None:
+        """Las carpetas con color propio cuyo icono se tiñe (ver `folder_colors.own_colors`); vacío, ninguna."""
+        if colors == self._icon_colors:
+            return
+        self._icon_colors = dict(colors)
+        iterator = QTreeWidgetItemIterator(self)
+        while iterator.value() is not None:
+            item = iterator.value()
+            if item.data(0, PLAIN_FOLDER_ROLE):
+                self._plain_folder(item)
+            iterator += 1
 
     def _build_sections(self) -> None:
         home = home_dir()
@@ -369,6 +391,8 @@ class FolderTree(QTreeWidget):
                 self._set_indicator(branch, branch.childCount() > 0)
             elif what == "folder":
                 item = self._node(parent, node["label"], node["path"], self._folder_icon())
+                if node["path"] != COMPUTER_PATH:
+                    self._plain_folder(item)
                 item.setDisabled(node["path"] != COMPUTER_PATH and not os.path.isdir(node["path"]))
 
     def _drives_changed(self, found: dict) -> None:
@@ -480,6 +504,8 @@ class FolderTree(QTreeWidget):
                 child.setData(0, LOADED_ROLE, False)
                 child.setIcon(0, icon)
                 child.setToolTip(0, path)
+                if not is_drive:
+                    self._plain_folder(child)
                 item.insertChild(position, child)
             if is_drive and details:
                 filesystem, kind, total, free = details[0]

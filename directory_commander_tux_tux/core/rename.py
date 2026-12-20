@@ -7,6 +7,7 @@ import re
 import uuid
 from dataclasses import asdict, dataclass
 
+from . import file_attributes
 from .fsops import validate_name
 from .i18n import tr
 
@@ -134,6 +135,7 @@ def apply_renames(directory: str, names: list[str], new_names: list[str]) -> lis
         temp = f".detux-{uuid.uuid4().hex}"
         try:
             os.rename(os.path.join(directory, old), os.path.join(directory, temp))
+            file_attributes.moved(os.path.join(directory, old), os.path.join(directory, temp))  # por el mismo camino: un intercambio no los mezcla
             staged.append((temp, old, new))
         except OSError as exc:
             errors.append((old, str(exc)))
@@ -142,10 +144,12 @@ def apply_renames(directory: str, names: list[str], new_names: list[str]) -> lis
             if os.path.lexists(os.path.join(directory, new)):
                 raise FileExistsError(tr("Ya existe: {new}", new=new))
             os.rename(os.path.join(directory, temp), os.path.join(directory, new))
+            file_attributes.moved(os.path.join(directory, temp), os.path.join(directory, new))
         except OSError as exc:
             errors.append((old, str(exc)))
             try:
                 os.rename(os.path.join(directory, temp), os.path.join(directory, old))
+                file_attributes.moved(os.path.join(directory, temp), os.path.join(directory, old))
             except OSError as restore_exc:
                 errors.append((old, tr("Quedó como {temp}: {restore_exc}", temp=temp, restore_exc=restore_exc)))
     return errors

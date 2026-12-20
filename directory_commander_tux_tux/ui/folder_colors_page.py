@@ -23,6 +23,9 @@ class FolderColorsPage(QWidget):
     def __init__(self, config) -> None:
         super().__init__()
         self._rules = folder_colors.clean(config.get(folder_colors.KEY))
+        self.tint_icons = QCheckBox(tr("Teñir también el icono de la carpeta"))
+        self.tint_icons.setToolTip(tr("Solo el de la carpeta que tiene el color, no el de sus subcarpetas: en la lista, en el árbol y en su pestaña"))
+        self.tint_icons.setChecked(config.get(folder_colors.ICONS_KEY) is not False)
         self.list = QListWidget()
         self.change_button = QPushButton(tr("Cambiar el color…"))
         self.change_button.clicked.connect(self.change)
@@ -39,9 +42,11 @@ class FolderColorsPage(QWidget):
         row.addLayout(buttons)
         hint = QLabel(tr("Una carpeta con color lleva una raya de ese color en su pestaña y una franja bajo la barra de su panel; el marco "
                          "del panel sigue indicando el origen y el destino. Para darle color a una carpeta: clic derecho en el panel → "
-                         "Color de esta carpeta. Si varias reglas valen, manda la de la carpeta más cercana."))
+                         "Color de esta carpeta. Si varias reglas valen, manda la de la carpeta más cercana. Con la opción de arriba, su icono "
+                         "también va de ese color, conservando las sombras del tema de iconos; el de sus subcarpetas no, para que destaque."))
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
+        layout.addWidget(self.tint_icons)
         layout.addWidget(QLabel(tr("Carpetas con color:")))
         layout.addLayout(row, 1)
         layout.addWidget(hint)
@@ -89,3 +94,4 @@ class FolderColorsPage(QWidget):
 
     def apply_to(self, config) -> None:
         config[folder_colors.KEY] = folder_colors.clean(self._rules)
+        config[folder_colors.ICONS_KEY] = self.tint_icons.isChecked()

@@ -28,7 +28,8 @@ from .background import run_bg
 from .drag_drop import DropDecider, accept_drop, show_operation, start_drag
 from .hover_card import HoverCard
 from .icons import pixmap, themed
-from .model import COLUMNS, EntryRole, FileModel, GenerationRole, GitRole, TorrentRole, folder_icon, torrent_text
+from . import tag_icons
+from .model import COLUMNS, EntryRole, FileModel, GenerationRole, GitRole, StyleBackgroundRole, TagsRole, TorrentRole, folder_icon, torrent_text
 from ..core.i18n import N_, tr
 
 COLUMN_INDEX = {key: index for index, (key, _label) in enumerate(COLUMNS)}
@@ -192,7 +193,8 @@ def reserved_badges(index) -> list[tuple[str, str]]:
     kinds = model.generation_kinds
     return (generation_badges((kinds != "workflow", kinds != "prompt", ""))
             + git_badges(index.data(GitRole))
-            + torrent_badges(index.data(TorrentRole)))
+            + torrent_badges(index.data(TorrentRole))
+            + tag_badges(index.data(TagsRole)))
 
 
 def generation_badges(marks, long: bool = False) -> list[tuple[str, str]]:
@@ -218,7 +220,25 @@ def _badge_font(base: QFont, pixels: int) -> QFont:
 
 def _badge_widths(badges, font: QFont) -> list[int]:
     metrics = QFontMetrics(font)
-    return [metrics.horizontalAdvance(text) + 6 for text, _color in badges]
+    dot, symbol = _dot_size(metrics.height()), _symbol_size(metrics.height())
+    return [(symbol if text[1:] else dot) if is_tag_mark(text) else metrics.horizontalAdvance(text) + 6 for text, _color in badges]
+
+
+def _dot_size(height: float) -> int:
+    """El punto de una etiqueta: algo menor que la altura de las otras marcas."""
+    return max(6, round(height * 0.7))
+
+
+def _symbol_size(height: float) -> int:
+    """El símbolo de una etiqueta: algo mayor que el punto, para que se reconozca."""
+    return max(8, round(height * 0.9))
+
+
+TAG_MARK = "\x00"  # el texto de la marca de una etiqueta: esto y su símbolo («\x00star»), o solo esto para el punto
+
+
+def is_tag_mark(text: str) -> bool:
+    return not text or text.startswith(TAG_MARK)
 
 
 def paint_badges(painter, badges, font: QFont, left: float, top: float, height: float) -> list[QRectF]:
@@ -231,6 +251,16 @@ def paint_badges(painter, badges, font: QFont, left: float, top: float, height: 
         rect = QRectF(left, top, width, height)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(color))
+        if is_tag_mark(text):  # una etiqueta: su símbolo o un punto de su color, con un borde fino para que se vea sobre cualquier fondo
+            dot = QRectF(left, top + (height - width) / 2, width, width)
+            if text[1:]:
+                tag_icons.paint(painter, dot, text[1:], color)
+            else:
+                painter.setPen(QPen(QColor(0, 0, 0, 70), 1))
+                painter.drawEllipse(dot.adjusted(0.5, 0.5, -0.5, -0.5))
+            places.append(dot)
+            left += width + 2
+            continue
         painter.drawRoundedRect(rect, 3, 3)
         painter.setPen(QColor("#ffffff"))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
@@ -266,9 +296,23 @@ def torrent_badges(status, long: bool = False) -> list[tuple[str, str]]:
     return [(f"{pct}%" if long else "↓", TORRENT_DOWN_COLOR)]
 
 
+MAX_TAG_MARKS = 3  # las que se ven; las demás, en una marca «+N»
+MORE_TAGS_COLOR = "#8d8d8d"
+
+
+def tag_badges(tags) -> list[tuple[str, str]]:
+    """Una marca por etiqueta, de su color: su símbolo o, si no tiene, un punto. Pasadas las tres primeras, «+N»."""
+    tags = tuple(tags or ())
+    badges = [(TAG_MARK + (tag[2] if len(tag) > 2 else ""), tag[1]) for tag in tags[:MAX_TAG_MARKS]]
+    if len(tags) > MAX_TAG_MARKS:
+        badges.append((f"+{len(tags) - MAX_TAG_MARKS}", MORE_TAGS_COLOR))
+    return badges
+
+
 def row_badges(index) -> list[tuple[str, str]]:
-    """Las marcas cortas de una fila: las de IA, git y qBittorrent."""
-    return generation_badges(index.data(GenerationRole)) + git_badges(index.data(GitRole)) + torrent_badges(index.data(TorrentRole))
+    """Las marcas cortas de una fila: las de IA, git y qBittorrent, y las etiquetas."""
+    return (generation_badges(index.data(GenerationRole)) + git_badges(index.data(GitRole)) + torrent_badges(index.data(TorrentRole))
+            + tag_badges(index.data(TagsRole)))
 
 
 _GIT_MEANINGS = {"M": N_("Modificado"), "A": N_("Añadido"), "R": N_("Renombrado"), "D": N_("Borrado"), "?": N_("Sin seguimiento: nuevo, git aún no lo guarda"),
@@ -286,6 +330,10 @@ def badge_meanings(index) -> list[str]:
     t_state = index.data(TorrentRole)
     if t_state is not None:
         found.append(torrent_text(t_state))
+    tags = tuple(index.data(TagsRole) or ())
+    found.extend(tr("Etiqueta: {name}", name=tag[0]) for tag in tags[:MAX_TAG_MARKS])
+    if len(tags) > MAX_TAG_MARKS:
+        found.append(tr("También: {names}", names=", ".join(tag[0] for tag in tags[MAX_TAG_MARKS:])))
     return found
 
 
@@ -309,7 +357,8 @@ def badge_meaning_at(view, row: int, point) -> str:
 
 
 def paint_generation_mark(painter, index, icon: QRect) -> list[QRectF]:
-    """Las marcas de IA en la esquina de arriba a la derecha, git abajo a la izquierda y qBittorrent abajo a la derecha."""
+    """Las marcas de IA en la esquina de arriba a la derecha, git abajo a la izquierda, qBittorrent abajo a la derecha y las etiquetas
+    arriba a la izquierda."""
     font = _badge_font(painter.font(), min(12, icon.height() // 8))
     height = QFontMetrics(font).height() + 1
     places = []
@@ -324,6 +373,9 @@ def paint_generation_mark(painter, index, icon: QRect) -> list[QRectF]:
     if torrent:
         widths = _badge_widths(torrent, font)
         places += paint_badges(painter, torrent, font, icon.right() - 1 - sum(widths) - 2 * (len(widths) - 1), icon.bottom() - height, height)
+    tags = tag_badges(index.data(TagsRole))
+    if tags:
+        places += paint_badges(painter, tags, font, icon.left() + 2, icon.top() + 2, height)
     return places
 
 
@@ -341,6 +393,43 @@ def paint_inline_marks(painter, badges, font: QFont, left: int, cell: QRect) -> 
     badge_font = _badge_font(font, QFontMetrics(font).height() - 4)
     height = QFontMetrics(badge_font).height()
     return paint_badges(painter, badges, badge_font, left + 4, cell.center().y() - height / 2 + 0.5, height)
+
+
+def paint_pill(painter, color: QColor, left: float, center_y: float, width: float, height: float) -> QRectF:
+    """El fondo del estilo propio: un rectángulo de bordes redondeados, algo más ancho que el texto, como un subrayador."""
+    pill = QRectF(left - 3, center_y - height / 2, width + 6, height)
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawRoundedRect(pill, 3, 3)
+    painter.restore()
+    return pill
+
+
+def paint_name_background(painter, view, delegate, option, index, selected: bool) -> QRectF | None:
+    """Pinta el fondo del estilo propio justo detrás del nombre, donde lo va a escribir el estilo. Seleccionado no: se vería
+    la selección por debajo y no se sabría qué está seleccionado. Tampoco mientras se renombra."""
+    color = index.data(StyleBackgroundRole)
+    entry = index.data(EntryRole)
+    if color is None or entry is None or selected or getattr(delegate, "_is_editing", lambda _index: False)(index):
+        return None
+    filled = QStyleOptionViewItem(option)
+    delegate.initStyleOption(filled, index)
+    style = view.style()
+    rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, filled, view)
+    margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, filled, view) + 1
+    room = rect.width() - 2 * margin
+    if room <= 0:
+        return None
+    metrics = filled.fontMetrics
+    advance = metrics.horizontalAdvance(entry.display_name)
+    if filled.decorationPosition == QStyleOptionViewItem.Position.Top:  # iconos y miniaturas: debajo del icono, centrado, quizá en varias líneas
+        lines = max(1, min(-(-advance // room), rect.height() // max(1, metrics.lineSpacing())))
+        width = min(advance, room)
+        height = lines * metrics.lineSpacing() + 2
+        return paint_pill(painter, color, rect.center().x() - width / 2 + 0.5, rect.top() + height / 2, width, height)
+    return paint_pill(painter, color, rect.left() + margin, rect.center().y() + 0.5, min(advance, room), metrics.height() + 2)
 
 
 def text_end(view, delegate, option, index) -> int:
@@ -483,6 +572,7 @@ class NameDelegate(QStyledItemDelegate):
         shifted = option.__class__(option)
         shifted.rect = option.rect.adjusted(offset, 0, -inline_marks_width(marks, option.font), 0)  # el nombre se recorta antes que las marcas
         shifted.state &= ~(QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_Selected)
+        paint_name_background(painter, view, self, shifted, index, selected)
         self._selected_now = selected
         super().paint(painter, shifted, index)
         self._selected_now = False
@@ -575,10 +665,17 @@ class TileDelegate(QStyledItemDelegate):
         painter.save()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         t = theme.current()
-        painter.setPen(QColor(t.sel_text if selected else t.dir_text if entry.is_dir else t.text))
+        own = index.data(Qt.ItemDataRole.ForegroundRole)  # el de su etiqueta o su tipo, o el atenuado de lo oculto
+        painter.setPen(QColor(t.sel_text) if selected else QColor(own) if own is not None else QColor(t.dir_text if entry.is_dir else t.text))
         mode = option.widget.textElideMode() if option.widget is not None else Qt.TextElideMode.ElideMiddle
-        elided = option.fontMetrics.elidedText(entry.display_name, mode, text_rect.width())
+        painter.setFont(option.font)  # la del estilo propio, si tiene: negrita, cursiva, subrayado o tachado
+        elided = QFontMetrics(option.font).elidedText(entry.display_name, mode, text_rect.width())
+        background = index.data(StyleBackgroundRole)
+        if background is not None and not selected:
+            line = QFontMetrics(option.font).height()
+            paint_pill(painter, background, text_rect.left(), text_rect.top() + line / 2, QFontMetrics(option.font).horizontalAdvance(elided), line + 2)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, elided)
+        painter.setFont(option.widget.font() if option.widget is not None else QFont())
         painter.setPen(QColor(t.sel_text if selected else t.dim))
         painter.drawText(text_rect.adjusted(0, option.fontMetrics.height() + 2, 0, 0),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, details)
@@ -721,6 +818,7 @@ class ItemDelegate(QStyledItemDelegate):
             narrow.rect = self.content_rect(QStyleOptionViewItem(room), index)
         elif view.full_row and view.list_mode:
             narrow.rect = room.rect.adjusted(self._indent(index), 0, 0, 0)
+        paint_name_background(painter, view, self, narrow, index, bool(option.state & QStyle.StateFlag.State_Selected))
         super().paint(painter, narrow, index)
         paint_style_option_match(painter, view, self, narrow, index)
         if view.single_click and view.hover_row == index.row():
@@ -2102,7 +2200,7 @@ class FileView(QWidget):
 
     def _set_default_columns(self) -> None:
         widths = {"size": 72, "type": 92, "modified": 112, "attrs": 44, "free": 92, "used": 150, "filesystem": 130, "location": 260,
-                  "dimensions": 96, "duration": 64, "taken": 112, "camera": 140, "artist": 140, "album": 140, "title": 160, "bitrate": 72}
+                  "dimensions": 96, "duration": 64, "taken": 112, "camera": 140, "artist": 140, "album": 140, "title": 160, "bitrate": 72, "tags": 140}
         for column, (key, _) in enumerate(COLUMNS):
             if key in widths:
                 self.details.setColumnWidth(column, widths[key])
@@ -2905,7 +3003,7 @@ class FileView(QWidget):
         width = self.width() if width is None else width
         computer = self.path == COMPUTER_PATH
         if computer:
-            hidden = {"modified", "attrs", "location", *folder_formats.METADATA_COLUMNS}
+            hidden = {"modified", "attrs", "location", "tags", *folder_formats.METADATA_COLUMNS}
             # Se ocultan en este orden hasta que el nombre de la unidad quepa entero. Con anchos fijos,
             # no con columnWidth(): una columna oculta mide 0 y la siguiente pasada la volvería a mostrar.
             used = sum(DRIVE_COLUMN_WIDTHS.values()) + SIZE_COLUMN_WIDTH
@@ -2916,7 +3014,7 @@ class FileView(QWidget):
                 used -= column_width
         else:
             hidden = {"free", "used", "filesystem"} | ({"attrs", "type"} if is_results(self.path) else {"location"})
-            hidden |= set(folder_formats.METADATA_COLUMNS)  # solo si se eligen
+            hidden |= {"tags", *folder_formats.METADATA_COLUMNS}  # solo si se eligen
             if self.chosen_columns is not None and not is_results(self.path):  # las elegidas se ven aunque el panel sea estrecho
                 hidden -= self.chosen_columns
                 hidden |= {key for key in folder_formats.OPTIONAL_COLUMNS if key not in self.chosen_columns}

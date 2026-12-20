@@ -13,7 +13,7 @@ FOLDER_TYPES = {"images": tr("Imágenes"), "audio": tr("Música"), "video": tr("
 MIN_FILES = 2  # con un solo archivo no hay tipo de carpeta
 MIN_SHARE = 0.6  # la parte de los archivos que tiene que ser de un tipo para que la carpeta sea de ese tipo
 METADATA_COLUMNS = ("dimensions", "duration", "taken", "camera", "artist", "album", "title", "bitrate")  # las de `file_metadata`
-OPTIONAL_COLUMNS = ("size", "type", "modified", "attrs") + METADATA_COLUMNS  # el nombre siempre se ve; el resto, según la carpeta
+OPTIONAL_COLUMNS = ("size", "type", "modified", "attrs", "tags") + METADATA_COLUMNS  # el nombre siempre se ve; el resto, según la carpeta
 _KEYS = {"view": str, "sort": str, "reverse": bool, "folder_sort": str, "folder_reverse": bool, "columns": list, "order": list, "widths": dict}
 
 

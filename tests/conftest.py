@@ -81,3 +81,13 @@ def destroy_windows():
         widget.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     QCoreApplication.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_tag_store():
+    """Cada ventana apunta las etiquetas a la lista de su configuración: al acabar la prueba, ninguna operación debe seguir usándola."""
+    yield
+    from directory_commander_tux_tux.core import file_styles, file_tags
+
+    file_tags.use(None)
+    file_styles.use(None)

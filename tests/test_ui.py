@@ -3889,7 +3889,7 @@ def test_preferences_pages_roundtrip(app):
                               "same_size": True, "same_size_mode": "fixed", "fixed_size": 77, "selected_click": "previous",
                               "drag_delay_ms": 300, "vertical_auto_width": True, "show_index": True, "shrink": True}}
     dialog = PreferencesDialog(config)
-    assert dialog.pages.count() == 24  # con la de SFTP, la de compartir, la de colores por carpeta, la de atajos, General en cinco y la de otros programas
+    assert dialog.pages.count() == 27  # con la de SFTP, la de compartir, las de colores por carpeta y por tipo, la de etiquetas, la de estilo, la de atajos, General en cinco y la de otros programas
     dialog.apply_to(config)
     assert config["folder_tabs"] == {**tab_settings.DEFAULTS, **config["folder_tabs"]}
     saved = config["folder_tabs"]

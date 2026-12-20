@@ -64,12 +64,25 @@ class CheckCombo(QComboBox):
         self.view().viewport().installEventFilter(self)
         self.view().installEventFilter(self)
 
-    def add_option(self, text: str, key: str) -> None:
+    def add_option(self, text: str, key: str, icon=None) -> None:
         item = QStandardItem(text)
+        if icon is not None:
+            item.setIcon(icon)
         item.setData(key, KEY_ROLE)
         item.setCheckable(True)
         item.setCheckState(Qt.CheckState.Unchecked)
         self.model().appendRow(item)
+
+    def replace_options(self, prefix: str, options) -> None:
+        """Cambia las opciones cuya clave empieza por `prefix` por estas (texto, clave), al final. Las que siguen, siguen marcadas; sin avisar.
+        Una opción puede llevar un tercer valor, su icono."""
+        checked = set(self.checked_keys())
+        for row in reversed(range(1, self.model().rowCount())):
+            if str(self.model().item(row).data(KEY_ROLE)).startswith(prefix):
+                self.model().removeRow(row)
+        for text, key, *icon in options:
+            self.add_option(text, key, *icon)
+        self.set_checked_keys(checked)
 
     def _options(self) -> list[QStandardItem]:
         return [self.model().item(row) for row in range(1, self.model().rowCount())]

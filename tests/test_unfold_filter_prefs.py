@@ -561,7 +561,8 @@ def test_pages_are_vertical_and_grouped(window):
     assert not isinstance(dialog.pages, QTabWidget)
     tree = dict(navigation_tree(dialog))
     assert tree["General"] == ["Idioma y avisos", "Vistas y miniaturas", "Abrir archivos", "Colores y marcos", "Programas"]
-    assert tree["Pestañas"] == ["Barra", "Dimensiones", "Opciones", "Colores por carpeta"]
+    assert tree["Pestañas"] == ["Barra", "Dimensiones", "Opciones"]
+    assert tree["Colores"] == ["Colores por carpeta", "Colores por tipo de archivo", "Etiquetas", "Estilo por archivo"]
     assert tree["Barras y estilos"] == ["Barras de botones", "Atajos de teclado", "Estilos"]
     assert tree["Rutas frecuentes"] == ["Lista de Favoritos", "Lista de Recientes", "Favoritos inteligentes", "Puntaje"]
     assert tree["Menús"][0] == "Menús contextuales"

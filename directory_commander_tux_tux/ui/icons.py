@@ -161,6 +161,8 @@ _SHAPES = {
     "mediamuted": '<path d="M3 9v6h4l5 4V5L7 9z" fill="{c}"/><path d="M16 9l5 6M21 9l-5 6"/>',
     "toolbarmore": '<path d="M5 5l7 7-7 7M12 5l7 7-7 7" stroke="{a}" stroke-width="2.600"/>',
     "pin": '<path d="M9 3h6l-1 7 3 4H7l3-4zM12 14v7"/>',
+    "textstyle": '<path d="M6 16L12 3l6 13M8.300 11h7.400M4 21h16"/>',
+    "filetag": '<path d="M3 11.200V4a1 1 0 0 1 1-1h7.200a1 1 0 0 1 .700.300l8.800 8.800a1 1 0 0 1 0 1.400l-7.200 7.200a1 1 0 0 1-1.400 0L3.300 11.900A1 1 0 0 1 3 11.200z"/><circle cx="7.500" cy="7.500" r="1.500"/>',
     "copypath": '<rect x="6" y="5" width="12" height="16" rx="1"/><path d="M9 5V3h6v2M9 11h6M9 15h6"/>',
     "plus": '<path d="M12 5v14M5 12h14" stroke-width="2.400"/>',
     "swap": '<path d="M4 8h15M15 4l4 4-4 4"/><path d="M20 16H5M9 12l-4 4 4 4"/>',

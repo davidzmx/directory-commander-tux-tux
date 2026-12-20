@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import archive, remote, win_copy
+from . import archive, file_attributes, remote, win_copy
 from .i18n import tr
 
 CHUNK = 1024 * 1024
@@ -556,6 +556,7 @@ class _Transfer:
             try:
                 size, count = tree_size(src)
                 os.rename(src, dest)
+                file_attributes.moved(src, dest)
                 self.state.mark_tree(src, "ok")  # en el mismo disco, se mueve de una vez, con lo que lleve dentro
                 self._begin_item(os.path.basename(src), size)
                 self.add(size)
@@ -572,9 +573,12 @@ class _Transfer:
             raise
         if not ok:
             self._undo_rename_old(dest)
+        if ok:
+            file_attributes.copied(src, dest)
         if ok and self.move:
             try:
                 remove_tree(src, self.protected)
+                file_attributes.removed(src)
             except _SkippedProtected:
                 self.result.skipped += 1  # copiado; el original, protegido, se quedó donde estaba porque así se eligió
                 self.final_dest = dest
@@ -891,6 +895,7 @@ def delete_paths(paths: list[str], permanent: bool = False, trash=None, sink: Pr
             elif trash is None or not trash(path):
                 result.errors.append((path, tr("No se pudo enviar a la papelera")))
                 continue
+            file_attributes.removed(path)
             result.done += 1
         except Cancelled:
             result.cancelled = True
@@ -1118,4 +1123,5 @@ def rename_one(path: str, new_name: str) -> str:
     if os.path.lexists(target) and not (os.path.exists(path) and os.path.samefile(path, target)):
         raise FileExistsError(tr("Ya existe: {new_name}", new_name=new_name))
     os.rename(path, target)
+    file_attributes.moved(path, target)
     return target
