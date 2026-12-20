@@ -773,7 +773,7 @@ class ItemDelegate(QStyledItemDelegate):
                 # Un nombre larguísimo no ensancha toda su columna: se recorta por el medio, con «…», y entero se ve al pasar el ratón.
                 deco_w = option.decorationSize.width() if option.decorationSize.isValid() else 16
                 width = min(width, limit + deco_w + 12)
-            size = QSize(width + self._indent(index) + inline_marks_width(marks, option.font), max(metrics.height() + 3, icon_size + 4))
+            size = QSize(width + self._indent(index) + inline_marks_width(marks, option.font), metrics.height() + 3 if icon_size <= 16 else max(metrics.height() + 3, icon_size + 4))  # sin zoom, tan justa como su texto
             if view.name_width:  # el ancho del nombre elegido a mano en detalles: el de cada columna, como mucho
                 size.setWidth(min(size.width(), view.name_width))
             if key:
