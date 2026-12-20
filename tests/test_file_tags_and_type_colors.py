@@ -2,6 +2,7 @@
 import errno
 import json
 import os
+import sys
 import time
 import zipfile
 
@@ -335,6 +336,9 @@ def window(app, tmp_path, monkeypatch):
     (left / "carpeta.png").mkdir()  # una carpeta con nombre de imagen: no toma el color del tipo
     for name in FILES:
         (left / name).write_text(name, encoding="utf-8")
+    if sys.platform == "win32":  # en Windows, el punto no lo oculta: hace falta el atributo
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(str(left / ".oculto.png"), 2)
     cfg = Config(str(tmp_path / "cfg"))
     for style in cfg["styles"]:
         if style["view"] == "list":

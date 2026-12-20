@@ -361,6 +361,8 @@ class FileModel(QAbstractTableModel):
         self._resort_timer = None
         self._dir_sizes: dict[str, int] = {}
         self._expanded: set[str] = set()
+        # Las que se están desplegando: si la carpeta se vuelve a leer mientras tanto, la lectura nueva las incluye y no se pierden.
+        self._expanding: set[str] = set()
         self._children: dict[str, list[Entry]] = {}
         self._childless: set[str] = set()  # carpetas que se sabe que no tienen nada que desplegar
         self._probing = None
@@ -537,6 +539,7 @@ class FileModel(QAbstractTableModel):
 
     def ignore_pending(self) -> None:
         self._generation += 1
+        self._expanding.clear()
         if self._loading:
             self._loading.cancel()
             self._loading = None
@@ -568,9 +571,10 @@ class FileModel(QAbstractTableModel):
         if path != self.path or flat:
             self._dir_sizes.clear()
             self._expanded.clear()
+            self._expanding.clear()
             self._children.clear()
             self._childless.clear()
-        expanded = set(self._expanded)
+        expanded = self._expanded | self._expanding
 
         def work(sink):
             entries = list_dir(path, show_hidden, flat, lambda: sink.is_cancelled)
@@ -596,13 +600,15 @@ class FileModel(QAbstractTableModel):
         self._in_archive = path == COMPUTER_PATH or archive.split_archive_path(path) is not None
         self._loading = run_bg(
             work,
-            on_done=lambda value: self._loaded(generation, value, previous),
+            on_done=lambda value: self._loaded(generation, value, previous, expanded),
             on_error=lambda exc: self._failed(generation, exc),
         )
 
-    def _loaded(self, generation: int, value, previous: dict[str, int] | None = None) -> None:
+    def _loaded(self, generation: int, value, previous: dict[str, int] | None = None, expanded: set[str] | None = None) -> None:
         if generation != self._generation:
             return
+        requested = expanded or set()
+        self._expanding -= requested  # las que se estaban desplegando ya vienen en esta lectura
         entries, children, disk, self._tags, self._styles = value
         if previous:
             known = sorted((entry for entry in entries if entry.path in previous), key=lambda entry: previous[entry.path])
@@ -620,7 +626,9 @@ class FileModel(QAbstractTableModel):
         self.beginResetModel()
         self._all = entries
         self._children = children
-        self._expanded &= set(children)
+        pending = requested - self._expanded
+        self._childless.update(path for path in pending if path in children and not children[path])  # se desplegaba y está vacía
+        self._expanded = (self._expanded | {path for path in pending if children.get(path)}) & set(children)
         self._rows = self._build_rows()
         self.endResetModel()
         self.reloading = False
@@ -754,14 +762,19 @@ class FileModel(QAbstractTableModel):
     def set_expanded(self, entry: Entry, expanded: bool) -> None:
         """Despliega o pliega una carpeta o un comprimido dentro de la propia lista."""
         if not self.can_unfold(entry) or expanded == (entry.path in self._expanded):
+            if not expanded:
+                self._expanding.discard(entry.path)
             return
         if not expanded:
+            self._expanding.discard(entry.path)
             prefix = entry.path.rstrip("/\\") + os.sep
             self._expanded = {p for p in self._expanded if p != entry.path and not p.startswith(prefix)}
             self._rebuild()
             return
-        generation = self._generation
         path = entry.path
+        if path in self._expanding:  # ya se está leyendo
+            return
+        self._expanding.add(path)
         show_hidden, column, reverse = self.show_hidden, self._sort_column, self._sort_reverse
         key = self._sort_key(column)
         folders = self._folder_order(self.path)
@@ -771,12 +784,17 @@ class FileModel(QAbstractTableModel):
             ordered = sort_entries(found, column, reverse, tags_sort_key({**self._tags, **tags}) if column == "tags" else key, folders)
             return ordered, tags, read_styles(found)
 
-        run_bg(work, on_done=lambda value: self._children_loaded(generation, path, *value),
-               on_error=lambda exc: self.renameFailed.emit(str(exc)))
+        def failed(exc) -> None:
+            self._expanding.discard(path)
+            self.renameFailed.emit(str(exc))
 
-    def _children_loaded(self, generation: int, path: str, children: list[Entry], tags: dict | None = None, styles: dict | None = None) -> None:
-        if generation != self._generation:
+        run_bg(work, on_done=lambda value: self._children_loaded(path, *value), on_error=failed)
+
+    def _children_loaded(self, path: str, children: list[Entry], tags: dict | None = None, styles: dict | None = None) -> None:
+        """Sin efecto si ya no se está desplegando: se plegó, se cambió de carpeta o una lectura de la carpeta entera ya la trajo."""
+        if path not in self._expanding:
             return
+        self._expanding.discard(path)
         self._tags.update(tags or {})
         self._styles.update(styles or {})
         if not children:  # se ha quedado vacía desde que se miró, o es un comprimido sin nada

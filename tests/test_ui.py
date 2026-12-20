@@ -4942,6 +4942,17 @@ def expand(view, name, expanded=True):
     settle()
 
 
+def test_expanding_survives_a_reload_of_the_folder(long_list):
+    """La carpeta se vuelve a leer sola (cambió algo dentro) mientras se despliega una subcarpeta: el despliegue no se pierde."""
+    view = long_list
+    model = view.model
+    rows = model.rowCount()
+    model.set_expanded(model.entry(row_of(view, "subcarpeta")), True)
+    model.load(model.path, model.show_hidden, resort=False)  # antes de que llegue lo de la subcarpeta
+    assert wait_until(lambda: model.rowCount() > rows + 100, 15), (rows, model.rowCount(), model._expanding, model._expanded)
+    assert model.is_expanded(os.path.join(model.path, "subcarpeta"))
+
+
 def test_expanding_does_not_jump_to_the_current_file(long_list):
     view = long_list
     items = view.thumbs
