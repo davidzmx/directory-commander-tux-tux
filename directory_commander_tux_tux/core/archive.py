@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -100,7 +101,9 @@ def safe_member_name(raw: str) -> str | None:
     parts = [p for p in name.split("/") if p not in ("", ".")]
     if not parts or ".." in parts:
         return None
-    return "/".join(parts)
+    # Un comprimido hecho en macOS guarda las tildes separadas (NFD): se muestran y se buscan como se escriben (NFC). Para leerlo
+    # se usa siempre el nombre tal como está dentro (`raw`).
+    return unicodedata.normalize("NFC", "/".join(parts))
 
 
 def _tool_time(month: str, day: str, moment: str) -> float:

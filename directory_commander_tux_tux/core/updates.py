@@ -130,6 +130,8 @@ def install_kind(frozen: bool | None = None, platform: str = sys.platform, execu
         portable = is_portable()
     if platform == "win32":
         return WINDOWS_PORTABLE if portable else WINDOWS_SETUP
+    if platform == "darwin":
+        return OTHER  # aún no hay paquete para macOS: se avisa de la versión nueva, sin instalarla
     if environ.get("APPIMAGE"):
         return APPIMAGE
     if portable:

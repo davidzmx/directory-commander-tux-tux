@@ -9,6 +9,7 @@ import sys
 import tempfile
 from dataclasses import replace
 
+import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QFile, QMimeDatabase, QPoint, QProcess, QSize, QStandardPaths, QStorageInfo, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QImageReader, QKeySequence
 from PySide6.QtWidgets import QProxyStyle, QStyle
@@ -730,6 +731,8 @@ class PaneGroup(QTabWidget):
 
     def _place_add_button(self) -> None:
         """Con sitio, el `+` va justo después de la última pestaña; sin él, al final de la barra, tras el menú »."""
+        if not shiboken6.isValid(self):  # el temporizador puede llegar con las pestañas ya cerradas (en macOS, Qt no lo cancela)
+            return
         bar = self.tabBar()
         if not self.count():
             return

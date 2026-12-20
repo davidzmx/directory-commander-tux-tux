@@ -540,3 +540,25 @@ def test_wildcards_in_the_text_need_no_escapes_that_grep_complains_about(tmp_pat
     pattern = argv[argv.index("-e") + 1]
     done = subprocess.run(["grep", "-E", "-e", pattern, str(tmp_path / "a.txt")], capture_output=True)
     assert done.returncode == 0 and done.stderr == b""
+
+
+def test_folders_without_permission_are_read_from_gnu_and_macos_find():
+    found = file_search.Found()
+    errors = "find: ‘/raíz/cerrada’: Permiso denegado\nfind: /Users/ana/Privada uno: Permission denied\n".encode()
+    file_search._report_find_errors(errors, 1, found)
+    assert found.denied == ["/raíz/cerrada", "/Users/ana/Privada uno"]
+    with pytest.raises(OSError):  # una opción que no entiende no es una carpeta sin permiso: es un error
+        file_search._report_find_errors(b"find: -xtype: unknown primary or operator\n", 1, file_search.Found())
+
+
+@pytest.mark.skipif(shutil.which("find") is None or sys.platform == "win32", reason="hace falta find")
+def test_the_macos_find_expression_skips_pipes_and_follows_links(tmp_path, monkeypatch):
+    monkeypatch.setattr(file_search.sys, "platform", "darwin")
+    tests = file_search._grep_tests({"text": "hola", "case": False, "partial": True})
+    assert "-xtype" not in tests
+    (tmp_path / "a.txt").write_text("Hola mundo", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("nada", encoding="utf-8")
+    os.symlink(tmp_path / "a.txt", tmp_path / "enlace.txt")
+    os.mkfifo(tmp_path / "tubo")
+    done = subprocess.run(["find", str(tmp_path), *tests, "-print"], capture_output=True, timeout=10, text=True)
+    assert sorted(os.path.basename(line) for line in done.stdout.split()) == ["a.txt", "enlace.txt"]

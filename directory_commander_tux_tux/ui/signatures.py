@@ -5,6 +5,8 @@ recorta a lo dibujado. Se guarda una copia en PNG: el archivo original puede bor
 from __future__ import annotations
 
 import os
+import sys
+import unicodedata
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
@@ -29,7 +31,9 @@ def folder_of(config_directory: str) -> str:
 def list_signatures(folder: str) -> list[str]:
     """Las firmas guardadas, por nombre."""
     try:
-        names = sorted((name for name in os.listdir(folder) if name.lower().endswith(".png")), key=str.casefold)
+        # macOS devuelve los nombres con las tildes separadas (NFD); se dan como se escriben (NFC), que allí abren el mismo archivo.
+        names = sorted((unicodedata.normalize("NFC", name) if sys.platform == "darwin" else name
+                        for name in os.listdir(folder) if name.lower().endswith(".png")), key=str.casefold)
     except OSError:
         return []
     return [os.path.join(folder, name) for name in names]

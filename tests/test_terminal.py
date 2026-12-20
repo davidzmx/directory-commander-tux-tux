@@ -1,6 +1,7 @@
 """Las terminales integradas: la pantalla, las teclas, los intérpretes reales y su sitio en la ventana."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -2470,3 +2471,16 @@ def test_dropped_files_are_written_in_the_terminal(window, folders, tmp_path):
 def shells_quote(path, family):
     from directory_commander_tux_tux.core.git_tools import quote
     return quote(os.path.normpath(str(path)), family)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or shutil.which("lsof") is None, reason="hace falta lsof")
+def test_the_macos_way_finds_the_folder_of_a_process(tmp_path):
+    """En macOS no hay /proc: se pregunta al sistema o, si no se puede, a `lsof`. Aquí se prueba lo de `lsof`."""
+    from directory_commander_tux_tux.core.pty_session import _macos_directory
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=str(tmp_path))
+    try:
+        assert wait_until(lambda: same(_macos_directory(child.pid), tmp_path), 10)
+    finally:
+        child.kill()
+        child.wait()

@@ -100,4 +100,7 @@ def test_repeated_shortcuts_are_shown_as_a_warning(window):
     from directory_commander_tux_tux.ui.shortcuts_page import ShortcutsPage
     window.config[shortcuts.KEY] = {"Go UP": "Ctrl+1"}  # escrito a mano: Ctrl+1 ya es de Lista
     page = ShortcutsPage(window.config)
-    assert not page.conflict.isHidden() and "Ctrl+1" in page.conflict.text()
+    from PySide6.QtGui import QKeySequence
+
+    shown = QKeySequence("Ctrl+1").toString(QKeySequence.SequenceFormat.NativeText)  # en macOS, ⌘1
+    assert not page.conflict.isHidden() and shown in page.conflict.text()

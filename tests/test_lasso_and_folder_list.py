@@ -1,4 +1,6 @@
 """Seleccionar arrastrando con el ratón, la lista de carpetas debajo de la ruta y el contorno de la barra de cada panel."""
+import sys
+
 import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QMouseEvent
@@ -515,5 +517,5 @@ def test_path_covers_the_inner_line_with_its_own(window):
     assert image.pixelColor(x, 0).name() == "#a0a0a0"
     assert image.pixelColor(x, 1).name() == "#118311"
     assert image.pixelColor(strip.mapTo(frame, QPoint(0, 0)).x(), frame.height() // 2).name() == "#008200"
-    assert frame.height() <= 28
+    assert frame.height() <= (32 if sys.platform == "darwin" else 28)  # en macOS los controles son algo más altos
     assert QColor(image.pixelColor(x, 2)).name() == theme.crumb_color(theme.current(), "source")

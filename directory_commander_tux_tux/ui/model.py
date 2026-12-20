@@ -625,6 +625,10 @@ class FileModel(QAbstractTableModel):
         self.reloading = True  # la misma carpeta o una nueva, leída otra vez: lo que se veía debe seguir viéndose
         self.beginResetModel()
         self._all = entries
+        # Las que terminaron de desplegarse mientras se leía, y esta lectura no conocía: siguen desplegadas, con lo que se leyó de ellas.
+        for path in self._expanded - requested:
+            if path in self._children:
+                children.setdefault(path, self._children[path])
         self._children = children
         pending = requested - self._expanded
         self._childless.update(path for path in pending if path in children and not children[path])  # se desplegaba y está vacía

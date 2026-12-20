@@ -84,6 +84,7 @@ def test_tests_never_reach_the_network():
     ({"frozen": True, "platform": "linux", "portable": True, "environ": {}}, updates.LINUX_PORTABLE),
     ({"frozen": True, "platform": "linux", "portable": False, "environ": {}, "executable": f"/opt/{APP_ID}/{APP_ID}"}, updates.DEB),
     ({"frozen": True, "platform": "linux", "portable": False, "environ": {}, "executable": "/usr/local/dc/dc"}, updates.OTHER),
+    ({"frozen": True, "platform": "darwin", "portable": True, "environ": {}}, updates.OTHER),  # sin paquete para macOS: solo se avisa
 ])
 def test_how_it_is_installed(arguments, kind):
     assert updates.install_kind(**arguments) == kind

@@ -4953,6 +4953,22 @@ def test_expanding_survives_a_reload_of_the_folder(long_list):
     assert model.is_expanded(os.path.join(model.path, "subcarpeta"))
 
 
+def test_an_expansion_finished_during_a_reload_is_kept(long_list):
+    """La carpeta empieza a leerse, y mientras tanto termina de desplegarse una subcarpeta que esa lectura no conocía: sigue desplegada."""
+    view = long_list
+    model = view.model
+    sub = os.path.join(model.path, "subcarpeta")
+    entry = model.entry(row_of(view, "subcarpeta"))
+    model.load(model.path, model.show_hidden, resort=False)  # la lectura empieza sin ella
+    model._expanding.add(sub)
+    from directory_commander_tux_tux.core.listing import list_dir
+
+    model._children_loaded(sub, list_dir(sub, model.show_hidden))  # y llega antes de que acabe
+    assert model.is_expanded(sub)
+    assert wait_until(lambda: model._loading is None, 15)
+    assert model.is_expanded(sub) and model.rowCount() > 160
+
+
 def test_expanding_does_not_jump_to_the_current_file(long_list):
     view = long_list
     items = view.thumbs

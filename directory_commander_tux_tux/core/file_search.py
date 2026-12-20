@@ -36,7 +36,8 @@ _OVERLAP = 4096
 _MAX_MEMBER_TEXT = 256 * 1024 * 1024
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 _POLL_SECONDS = 0.1
-_FIND_DENIED = re.compile(r"^find: [‘'`\"](.+)[’'`\"]: ")
+# El de GNU pone la ruta entre comillas; el de macOS (BSD), sin ellas. Lo que va detrás, el motivo, no lleva dos puntos.
+_FIND_DENIED = re.compile(r"^find: (?:[‘'`\"](.+)[’'`\"]|(/.+)): [^:]+$")
 
 
 
@@ -502,7 +503,9 @@ def _grep_tests(query: dict) -> list[str] | None:
         options.append("-F")
         patterns = [token for word in words for token in ("-e", word)]
     # Solo archivos normales, o enlaces a ellos: grep se quedaría esperando para siempre al leer una tubería o un dispositivo.
-    return ["-xtype", "f", "-exec", "grep", *options, *patterns, "--", "{}", ";"]
+    # El `find` de macOS no tiene -xtype: un enlace se comprueba con `test -f`, que lo sigue.
+    regular = ["-xtype", "f"] if sys.platform != "darwin" else ["(", "-type", "f", "-o", "-type", "l", "-exec", "test", "-f", "{}", ";", ")"]
+    return [*regular, "-exec", "grep", *options, *patterns, "--", "{}", ";"]
 
 
 def _date_tests(test: dict) -> list[str] | None:
@@ -688,7 +691,7 @@ def _report_find_errors(errors: bytes, status: int, found: Found) -> None:
     for line in os.fsdecode(errors).splitlines():
         match = _FIND_DENIED.match(line)
         if match:
-            found.denied.append(match.group(1))
+            found.denied.append(match.group(1) or match.group(2))
         elif line.strip():
             other.append(line)
     if other and status and not found.paths:

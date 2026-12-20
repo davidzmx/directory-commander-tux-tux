@@ -47,8 +47,33 @@ def shell_environment(environ=os.environ, extra: dict[str, str] | None = None) -
     restore_library_path(env, False)
     env["TERM"] = "xterm-256color"
     env["COLORTERM"] = "truecolor"
+    if sys.platform == "darwin":
+        env.setdefault("BASH_SILENCE_DEPRECATION_WARNING", "1")  # sin él, bash empieza diciendo que ahora el de serie es zsh
     env.update(extra or {})
     return env
+
+
+def _macos_directory(pid: int) -> str | None:
+    """La carpeta actual de un proceso en macOS, que no tiene /proc: con `proc_pidinfo` (PROC_PIDVNODEPATHINFO) y, si no se puede,
+    con `lsof`."""
+    try:
+        import ctypes
+
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        # struct proc_vnodepathinfo: la carpeta actual (vnode_info, 152 bytes, y su ruta, 1024) y la raíz, igual.
+        buffer = ctypes.create_string_buffer(2 * (152 + 1024))
+        if libproc.proc_pidinfo(pid, 9, ctypes.c_uint64(0), buffer, ctypes.sizeof(buffer)) > 0:
+            path = buffer.raw[152:152 + 1024].split(b"\0", 1)[0]
+            if path:
+                return os.fsdecode(path)
+    except (OSError, AttributeError):
+        pass
+    try:
+        found = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [line[1:] for line in found.stdout.splitlines() if line.startswith(b"n")]
+    return os.fsdecode(lines[0]) if lines else None
 
 
 class PtySession:
@@ -399,6 +424,8 @@ else:
                 return False
 
         def current_directory(self) -> str | None:
+            if sys.platform == "darwin":
+                return _macos_directory(self._process.pid)
             try:
                 return os.readlink(f"/proc/{self._process.pid}/cwd")
             except OSError:
