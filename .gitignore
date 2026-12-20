@@ -23,3 +23,6 @@ Thumbs.db
 
 # Archivos a medias de una operación interrumpida
 *.detuxpart
+
+# El icono de macOS: se genera al construir la app (build.py exe, en macOS)
+packaging/macos/app.icns

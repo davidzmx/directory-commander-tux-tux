@@ -299,6 +299,25 @@ def test_missing_tools_are_explained(tmp_path, monkeypatch):
     monkeypatch.setattr(build.shutil, "which", lambda name: None)
     with pytest.raises(SystemExit, match="appimagetool"):
         build.make_appimage()
+    with pytest.raises(SystemExit, match="iconutil"):
+        build.make_icns()
+    with pytest.raises(SystemExit, match="primero"):
+        build.make_dmg()  # sin la app construida
+    (tmp_path / build.APP_BUNDLE).mkdir()
+    with pytest.raises(SystemExit, match="hdiutil"):
+        build.make_dmg()
+
+
+def test_the_macos_package_names_and_icon_sizes():
+    assert build.dmg_name("1.2.3", "arm64") == f"{APP_ID}-1.2.3-macos-arm64.dmg"
+    assert build.dmg_name("1.2.3", "x86_64") == f"{APP_ID}-1.2.3-macos-x86_64.dmg"
+    files = build.iconset_files()
+    assert files["icon_16x16.png"] == 16 and files["icon_16x16@2x.png"] == 32 and files["icon_512x512@2x.png"] == 1024
+    assert len(files) == 10  # lo que pide iconutil
+    assert build.APP_BUNDLE == f"{APP_NAME}.app"
+    with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as workflow:
+        text = workflow.read()
+    assert "macos-arm64.dmg" in text and f"dist/{APP_NAME}.app" in text  # el flujo busca lo que genera build.py
 
 
 # ------------------------------------------------------------------ los README

@@ -1733,7 +1733,7 @@ def test_real_shell_follows_the_pane(window, folders, monkeypatch):
     assert wait_until(lambda: terminal._current_folder == str(folders[1]) and terminal.session.shell_is_idle())
     # PowerShell da «pwd» en una tabla, que recorta con «...» una ruta más ancha que la terminal: su texto, entero.
     terminal._send_text("(pwd).Path\r" if terminal.family == POWERSHELL else "pwd\r")
-    assert wait_until(lambda: screen_text(terminal).count("derecha") >= 3)
+    assert wait_until(lambda: screen_text(terminal).count("derecha") >= 3), terminal.screen_.display()
 
 
 def test_real_shell_waits_for_a_running_program_and_then_follows(window, folders, monkeypatch):

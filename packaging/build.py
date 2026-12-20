@@ -2,7 +2,7 @@
 
     python packaging/build.py exe          el programa, en dist/
     python packaging/build.py portable     un .zip en Windows o un .tar.gz en Linux, que se descomprime y se usa
-    python packaging/build.py installer    Windows: instalador con Inno Setup. Linux: paquete .deb
+    python packaging/build.py installer    Windows: instalador con Inno Setup. Linux: paquete .deb. macOS: imagen .dmg con la app
     python packaging/build.py appimage     Linux: AppImage, con appimagetool
     python packaging/build.py all          todo lo que se pueda en este sistema
 """
@@ -31,6 +31,8 @@ PACKAGE = APP_ID.replace("-", "_")
 DIST = os.path.join(ROOT, "dist")
 ICON_SVG = os.path.join(ROOT, PACKAGE, "resources", f"{APP_ID}.svg")
 ICON_ICO = os.path.join(ROOT, "packaging", "windows", "app.ico")
+ICON_ICNS = os.path.join(ROOT, "packaging", "macos", "app.icns")  # se genera al construir en macOS, con iconutil
+APP_BUNDLE = f"{APP_NAME}.app"
 INSTALLER_SCRIPT = os.path.join(ROOT, "packaging", "windows", "installer.iss")
 DESKTOP_FILE = os.path.join(ROOT, "packaging", "linux", f"{APP_ID}.desktop")
 LEGAL_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")  # lo que se reparte lleva bibliotecas de terceros: debe decirlo
@@ -48,10 +50,12 @@ def _architecture() -> str:
 
 
 def _system() -> str:
-    return "windows" if sys.platform == "win32" else "linux"
+    return "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
 
 
 def build_exe() -> str:
+    if sys.platform == "darwin":
+        make_icns()
     temp_dist = os.path.join(DIST, "_dist_temp")
     if os.path.isdir(temp_dist):
         shutil.rmtree(temp_dist, ignore_errors=True)
@@ -60,6 +64,11 @@ def build_exe() -> str:
     folder = os.path.join(DIST, APP_ID)
     os.makedirs(folder, exist_ok=True)
     shutil.copytree(source_folder, folder, dirs_exist_ok=True)
+    bundle = os.path.join(temp_dist, APP_BUNDLE)
+    if os.path.isdir(bundle):  # macOS: la app, aparte; lo legal va junto a ella en el .dmg, no dentro, para no romper su firma
+        target = os.path.join(DIST, APP_BUNDLE)
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(bundle, target, symlinks=True)
     shutil.rmtree(temp_dist, ignore_errors=True)
     for name in LEGAL_FILES:
         shutil.copy(os.path.join(ROOT, name), folder)
@@ -143,6 +152,66 @@ def make_icon(out: str = ICON_ICO) -> str:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "wb") as target:
         target.write(ico_bytes(images))
+    return out
+
+
+# ------------------------------------------------------------------ el icono y la imagen .dmg de macOS
+ICNS_SIZES = (16, 32, 128, 256, 512)  # y cada uno al doble, @2x
+
+
+def iconset_files() -> dict[str, int]:
+    """Los PNG que pide `iconutil` en la carpeta .iconset: nombre y tamaño en píxeles."""
+    files = {}
+    for size in ICNS_SIZES:
+        files[f"icon_{size}x{size}.png"] = size
+        files[f"icon_{size}x{size}@2x.png"] = size * 2
+    return files
+
+
+def make_icns(out: str = ICON_ICNS) -> str:
+    tool = shutil.which("iconutil")
+    if not tool:
+        raise SystemExit("Hace falta iconutil, de macOS, para el icono de la app")
+    files = iconset_files()
+    images = _icon_pngs(sorted(set(files.values())))
+    iconset = os.path.join(ROOT, "build", "app.iconset")
+    shutil.rmtree(iconset, ignore_errors=True)
+    os.makedirs(iconset)
+    for name, size in files.items():
+        with open(os.path.join(iconset, name), "wb") as target:
+            target.write(images[size])
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    subprocess.run([tool, "-c", "icns", iconset, "-o", out], check=True)
+    return out
+
+
+def dmg_name(version: str = __version__, machine: str | None = None) -> str:
+    import platform
+    machine = machine or platform.machine()
+    return f"{APP_ID}-{version}-macos-{'arm64' if machine in ('arm64', 'aarch64') else 'x86_64'}.dmg"
+
+
+def make_dmg(out_dir: str = DIST, version: str = __version__) -> str:
+    """La app, un enlace a Aplicaciones para arrastrarla y lo legal, en una imagen comprimida. Sin firma de Apple: la app lleva
+    la firma «ad hoc» (sin identidad), que es lo mínimo que exige un Mac con chip de Apple para abrirla."""
+    app = os.path.join(DIST, APP_BUNDLE)
+    if not os.path.isdir(app):
+        raise SystemExit(f"No está {app}: primero «build.py exe» en macOS")
+    if not shutil.which("hdiutil"):
+        raise SystemExit("Hace falta hdiutil, de macOS, para la imagen .dmg")
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", app], check=True)
+    staging = os.path.join(ROOT, "build", "dmg")
+    shutil.rmtree(staging, ignore_errors=True)
+    os.makedirs(staging)
+    shutil.copytree(app, os.path.join(staging, APP_BUNDLE), symlinks=True)
+    os.symlink("/Applications", os.path.join(staging, "Applications"))
+    for name in LEGAL_FILES:
+        shutil.copy(os.path.join(ROOT, name), staging)
+    shutil.copytree(LICENSE_TEXTS, os.path.join(staging, "licenses"))
+    copy_bundled_licenses(os.path.join(staging, "licenses"))
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, dmg_name(version))
+    subprocess.run(["hdiutil", "create", "-volname", APP_NAME, "-srcfolder", staging, "-ov", "-format", "UDZO", out], check=True)
     return out
 
 
@@ -328,17 +397,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=f"Genera los paquetes de {APP_NAME}")
     parser.add_argument("what", choices=("exe", "icon", "portable", "installer", "appimage", "all"))
     what = parser.parse_args().what
-    windows = sys.platform == "win32"
+    windows, macos = sys.platform == "win32", sys.platform == "darwin"
     if what == "icon":
-        print(make_icon())
+        print(make_icns() if macos else make_icon())
     if what in ("exe", "all"):
         print(build_exe())
     if what in ("portable", "all"):
-        print(make_portable())
+        if macos:
+            if what == "portable":
+                raise SystemExit("En macOS no hay versión portable: la app del .dmg ya se puede llevar a cualquier carpeta")
+        else:
+            print(make_portable())
     if what in ("installer", "all"):
-        print(make_windows_installer() if windows else make_deb())
-    if what == "appimage" or (what == "all" and not windows):
-        if windows:
+        print(make_windows_installer() if windows else make_dmg() if macos else make_deb())
+    if what == "appimage" or (what == "all" and not windows and not macos):
+        if windows or macos:
             raise SystemExit("El AppImage solo se puede generar en Linux")
         print(make_appimage())
 

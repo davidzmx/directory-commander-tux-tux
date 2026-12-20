@@ -202,6 +202,7 @@ python packaging/build.py all
 | Linux | `…_amd64.deb` | Nothing else | `sudo apt install ./file.deb` |
 | Linux | `…-x86_64.AppImage` | [appimagetool](https://github.com/AppImage/appimagetool) | Make it executable and open it, without installing |
 | Linux | `…-linux-portable.tar.gz` | Nothing else | Unpack it into any folder |
+| macOS (Apple chip) | `…-macos-arm64.dmg` | macOS (`iconutil`, `hdiutil`) | Open it and drag the app to Applications. Still experimental and not signed by Apple: the first time, open it with right-click → Open (or in System Settings → Privacy & Security → Open Anyway). It does not update itself: it only tells you |
 
 They can also be built one at a time with `exe`, `portable`, `installer` and `appimage`. When a `v*` tag is pushed to GitHub, the `.github/workflows/release.yml` workflow builds them all and publishes them.
 
