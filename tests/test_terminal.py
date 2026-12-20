@@ -1021,9 +1021,14 @@ def test_clicking_the_list_opens_it_and_changes_the_shell(window, three_shells, 
     QTest.mouseClick(box, Qt.MouseButton.LeftButton)
     settle(QApplication.doubleClickInterval() + 50)  # hasta entonces la lista no atiende: sería el doble clic que la abrió
     view = box.view()
-    assert view.isVisible()
-    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(box.model().index(box.findData("gitbash"), 0)).center())
-    assert wait_until(lambda: len(fake_sessions) == 2, 5)  # en una máquina lenta, el cambio llega algo después del clic
+    item = box.model().index(box.findData("gitbash"), 0)
+    # La lista se abre desplegándose poco a poco: un clic fuera de lo que ya se ve no cuenta.
+    assert wait_until(lambda: view.isVisible() and view.viewport().rect().contains(view.visualRect(item)), 5), (view.viewport().rect(), view.visualRect(item))
+    point = view.visualRect(item).center()
+    QTest.mouseMove(view.viewport(), point)  # como la mano: al soltar se elige la que está marcada, la que tiene el puntero encima
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    # En una máquina lenta, el cambio llega algo después del clic.
+    assert wait_until(lambda: len(fake_sessions) == 2, 5), (view.isVisible(), view.currentIndex().row(), item.row(), box.currentData())
     assert fake_sessions[1].argv == BASH_SHELL.argv and box.currentData() == "gitbash"
 
 
