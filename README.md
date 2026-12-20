@@ -162,7 +162,7 @@ Primera versión estable. Desarrollado para uso personal. Lo que cambia en cada 
 - Barras personalizables: en Preferencias, o con clic derecho en una barra → Personalizar…, se elige qué botones muestra cada una y en qué orden, también en la barra de estilos, que termina con un botón «Nuevo estilo…»
 - Favoritos con ramas: botón en cada panel para añadir la carpeta (`Ctrl+D`), eligiendo nombre y rama, o abrir cualquier favorito. Se editan en Preferencias → Rutas frecuentes, donde también se configuran las carpetas recientes, el historial y los favoritos inteligentes, las carpetas más usadas según los puntos que da cada acción
 - Panel de metadatos con su propio botón: los datos los lee [ExifTool](https://exiftool.org/), que hay que instalar aparte (12.24 o posterior) e indicar en Preferencias → General si no está en el PATH. Sin él, se ven solo los datos básicos del archivo
-- Idiomas: español e inglés, y se pueden añadir más con un archivo, sin tocar el programa ([cómo traducirlo](docs/TRADUCIR.md))
+- Idiomas: español, inglés, francés, alemán, portugués de Brasil e italiano, y se pueden añadir más con un archivo, sin tocar el programa ([cómo traducirlo](docs/TRADUCIR.md)). Las traducciones al francés, alemán, portugués e italiano están hechas con IA y aún no las ha revisado nadie nativo: las correcciones son bienvenidas
 - Los colores de los paneles se eligen entre varias combinaciones, o creando las tuyas, en Preferencias → General
 - Barra de pestañas configurable: botón y doble clic de nueva pestaña, posición en cualquier lado, tamaños, menú `»` o varias filas, etiquetas y formas de cerrar
 

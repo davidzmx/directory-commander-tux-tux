@@ -161,7 +161,7 @@ First stable version. Developed for personal use. What changes in each version i
 - Customizable bars: in Preferences, or by right-clicking a bar → Customize…, choose which buttons each one shows and in what order, including the styles bar, which ends with a «New style…» button
 - Favorites with branches: a button in each pane to add the folder (`Ctrl+D`), choosing name and branch, or open any favorite. They are edited in Preferences → Frequent paths, where you also set recent folders, history and smart favorites, the most used folders according to the points each action gives
 - Metadata panel with its own button: the data is read by [ExifTool](https://exiftool.org/), which must be installed separately (12.24 or later) and set in Preferences → General if it isn't on the PATH. Without it, only basic file data is shown
-- Languages: Spanish and English, and more can be added with a file, without touching the program ([how to translate it, in Spanish](docs/TRADUCIR.md))
+- Languages: Spanish, English, French, German, Brazilian Portuguese and Italian, and more can be added with a file, without touching the program ([how to translate it, in Spanish](docs/TRADUCIR.md)). The French, German, Portuguese and Italian translations were made with AI and have not yet been reviewed by native speakers: corrections are welcome
 - Pane colors are chosen from several combinations, or by creating your own, in Preferences → General
 - Configurable tab bar: new-tab button and double-click, position on any side, sizes, `»` menu or several rows, labels and ways of closing
 

@@ -408,3 +408,42 @@ def test_real_interface_is_in_english(tmp_path):
                        if (text in english()["strings"] and text not in same_in_both) or re.search(r"[áéíóúñÁÉÍÓÚÑ¿¡]", text)}
     left_in_spanish = {text: where for text, where in left_in_spanish.items() if text != i18n.SOURCE_NAME}
     assert not left_in_spanish
+
+
+BUILTIN = sorted(name[:-5] for name in os.listdir(os.path.join(PACKAGE, "languages")) if name.endswith(".json") and name != "en.json")
+
+
+def builtin_language(code: str) -> dict:
+    with open(os.path.join(PACKAGE, "languages", f"{code}.json"), encoding="utf-8") as source:
+        return json.load(source)
+
+
+def test_the_other_languages_are_there():
+    assert {"fr", "de", "pt_BR", "it"} <= set(BUILTIN)
+    found = i18n.available_languages("")
+    assert {found[code]["name"] for code in ("fr", "de", "pt_BR", "it")} == {"Français", "Deutsch", "Português (Brasil)", "Italiano"}
+
+
+@pytest.mark.parametrize("code", BUILTIN)
+def test_each_language_has_only_texts_of_the_program_and_keeps_their_placeholders(code):
+    data = builtin_language(code)
+    assert data["code"] == code
+    strings, known = data["strings"], english()["strings"]
+    assert not sorted(set(strings) - set(known)), "Traducciones de textos que ya no existen"
+    assert not {text: value for text, value in strings.items() if placeholders(text) != placeholders(value)}
+    assert not {text: value for text, value in strings.items() if text.count("\n") != value.count("\n")}
+
+
+@pytest.mark.parametrize("code", BUILTIN)
+@pytest.mark.parametrize("which", [context_menu.FOLDER, context_menu.FILE])
+def test_context_menu_options_stay_different_in_each_language(code, which):
+    strings = builtin_language(code)["strings"]
+    keys = [key for key in context_menu.DEFAULT_LAYOUTS[which] if key != context_menu.SEPARATOR and key != context_menu.SHELL_ITEMS]
+    assert len({strings.get(key, key) for key in keys}) == len(keys)
+
+
+@pytest.mark.parametrize("code", BUILTIN)
+def test_each_language_is_complete(code):
+    """Un texto nuevo del programa debe llegar a todos los idiomas (aunque sin él se vea en español)."""
+    missing = sorted(set(english()["strings"]) - set(builtin_language(code)["strings"]))
+    assert not missing, f"Textos sin traducir en {code}: {missing[:10]}"

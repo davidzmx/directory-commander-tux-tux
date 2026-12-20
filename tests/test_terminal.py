@@ -1003,8 +1003,8 @@ def test_clicking_the_list_opens_it_and_changes_the_shell(window, three_shells, 
     view = box.view()
     assert view.isVisible()
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(box.model().index(box.findData("gitbash"), 0)).center())
-    settle()
-    assert len(fake_sessions) == 2 and fake_sessions[1].argv == BASH_SHELL.argv and box.currentData() == "gitbash"
+    assert wait_until(lambda: len(fake_sessions) == 2, 5)  # en una máquina lenta, el cambio llega algo después del clic
+    assert fake_sessions[1].argv == BASH_SHELL.argv and box.currentData() == "gitbash"
 
 
 def test_choosing_the_same_shell_does_nothing(window, three_shells, fake_sessions):
@@ -1733,7 +1733,8 @@ def test_real_shell_follows_the_pane(window, folders, monkeypatch):
     assert wait_until(lambda: terminal._current_folder == str(folders[1]) and terminal.session.shell_is_idle())
     # PowerShell da «pwd» en una tabla, que recorta con «...» una ruta más ancha que la terminal: su texto, entero.
     terminal._send_text("(pwd).Path\r" if terminal.family == POWERSHELL else "pwd\r")
-    assert wait_until(lambda: screen_text(terminal).count("derecha") >= 3), terminal.screen_.display()
+    # Lo que responde pwd, detrás de la orden: no se cuenta con el indicador, que en macOS (bash 3.2) no lleva la carpeta.
+    assert wait_until(lambda: "derecha" in screen_text(terminal).rsplit("pwd", 1)[-1]), terminal.screen_.display()
 
 
 def test_real_shell_waits_for_a_running_program_and_then_follows(window, folders, monkeypatch):
@@ -2017,7 +2018,8 @@ def test_resize_reaches_the_screen_and_the_session(window):
     window.resize(1100, 700)
     settle(120)
     assert terminal.screen_.cols != before
-    assert session.size == (terminal.screen_.cols, terminal.screen_.rows)
+    # Al intérprete le llega 60 ms después del último cambio: en una máquina lenta, los cambios pueden seguir llegando un rato.
+    assert wait_until(lambda: session.size == (terminal.screen_.cols, terminal.screen_.rows), 5), (session.size, terminal.screen_.cols, terminal.screen_.rows)
 
 
 def test_painting_every_kind_of_cell_does_not_fail(window):
