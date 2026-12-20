@@ -306,6 +306,26 @@ def test_a_long_prompt_keeps_its_beginning_when_it_fills_the_last_row():
     assert screen.before_cursor() == ""
 
 
+def test_rows_above_a_line_keep_the_spaces_only_when_they_fill_the_row():
+    screen = Screen(10, 5)
+    screen.feed_text("corta  \r\nPS /12345 \r\n/abc> ")
+    assert screen.rows_above_line(1) == ["PS /12345 "]
+    assert screen.rows_above_line(5) == ["corta", "PS /12345 "]
+
+
+def test_a_powershell_prompt_broken_with_newlines_still_gives_its_folder(tmp_path):
+    folder = tmp_path / "una carpeta con nombre largo"
+    folder.mkdir()
+    view = TerminalView.__new__(TerminalView)
+    text = f"PS {folder}> "
+    view.screen_ = Screen(12, 30)
+    view.screen_.feed_text("salida\r\n" + "\r\n".join(text[i:i + 12] for i in range(0, len(text), 12)))
+    assert TerminalView._powershell_folder(view) == str(folder)
+    view.screen_ = Screen(12, 30)
+    view.screen_.feed_text(f"PS {tmp_path}> ls\r\nsin indicador>")  # lo de arriba es de otra orden
+    assert TerminalView._powershell_folder(view) is None
+
+
 def test_a_short_row_above_is_not_taken_for_the_prompt():
     screen = Screen(10, 4)
     screen.feed_text("corta\r\n")
@@ -1684,7 +1704,14 @@ def terminal_state(terminal) -> dict:
 
 
 def real_prompt_ready(terminal, family, seconds=45) -> bool:
-    return wait_until(lambda: terminal.session is not None and looks_like_prompt(terminal.screen_.prompt_text(), family) and terminal.session.shell_is_idle(), seconds)
+    """Lo mismo que espera el programa antes de escribir una orden, también el rato sin salida: lo que llega antes puede perderse si el
+    intérprete aún está preparando la terminal, como PowerShell en un macOS lento."""
+    return wait_until(lambda: terminal.session is not None and looks_like_prompt(terminal.screen_.prompt_text(), family) and terminal.ready_for_command(), seconds)
+
+
+def shown(terminal) -> str:
+    """La pantalla entera para el registro: una lista larga se recorta al mostrarla."""
+    return "\n".join(terminal.screen_.display())
 
 
 @pytest.mark.parametrize("shell", REAL_SHELLS, ids=[shell.key for shell in REAL_SHELLS])
@@ -1698,17 +1725,17 @@ def test_changing_shell_keeps_the_folder_reached_with_cd(window, folders, monkey
     terminal = window.terminals[0]
     assert real_prompt_ready(terminal, shell.family), terminal_state(terminal)
     terminal._send_text('cd "con cd ñ"\r')
-    assert wait_until(lambda: same(terminal.current_path(), inside), 20), (terminal.screen_.display(), terminal.current_path())
+    assert wait_until(lambda: same(terminal.current_path(), inside), 20), f"{shown(terminal)}\n{terminal.current_path()} / {terminal.session.current_directory()}"
     target = next(other for other in REAL_SHELLS if other.key != shell.key)
-    assert real_prompt_ready(terminal, shell.family), terminal.screen_.display()
+    assert real_prompt_ready(terminal, shell.family), shown(terminal)
     choose(window, 0, target.key)
     assert terminal.running_shell.key == target.key
-    assert real_prompt_ready(terminal, target.family), terminal.screen_.display()
+    assert real_prompt_ready(terminal, target.family), shown(terminal)
     assert same(terminal._current_folder, inside)
     terminal._send_text(("cd" if target.family == CMD else "pwd") + "\r")
     # Sin los espacios: la ruta puede partirse en dos filas justo en uno de ellos.
     assert wait_until(lambda: "concdñ" in screen_text(terminal).replace(" ", ""), 20), terminal.screen_.display()
-    assert real_prompt_ready(terminal, target.family), terminal.screen_.display()
+    assert real_prompt_ready(terminal, target.family), shown(terminal)
     window.groups[0].current.navigate(str(folders[1]))
     assert wait_until(lambda: terminal._wanted_folder is None and terminal._current_folder == str(folders[1]), 20), terminal.screen_.display()
     terminal._send_text("exit\r")

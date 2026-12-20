@@ -130,6 +130,18 @@ class Screen:
             index -= 1
         return "".join(parts)
 
+    def rows_above_line(self, count: int) -> list[str]:
+        """Hasta `count` filas justo encima de la primera de `line_before_cursor`, de arriba abajo, con los espacios del final solo si llenan la fila.
+        Un programa que parte él mismo una línea larga, con saltos y no dejando que la terminal la siga, no la deja marcada como partida."""
+        index = self.cursor_index - (2 if self._prompt_filled_the_row_above() else 1)
+        while index >= 0 and self.line(index).wrapped:
+            index -= 1
+        rows = []
+        for row in range(max(0, index - count + 1), index + 1):
+            text = self._row_text(row)
+            rows.append(text if len(text.rstrip()) >= self.cols - 1 else text.rstrip())
+        return rows
+
     def display(self) -> list[str]:
         return ["".join(cell[0] for cell in line).rstrip() for line in self.lines]
 

@@ -30,6 +30,7 @@ _WHEEL_LINES = 3
 _PENDING_CHUNKS = 4  # si el programa escribe sin parar, se le frena para que la ventana siga respondiendo
 _PENDING_WAIT_SECONDS = 2
 _FOLLOW_RETRY_MS = 250
+_PROMPT_ROWS = 16  # las que se miran por encima en busca del principio de un indicador de PowerShell partido por él mismo
 _QUIET_SECONDS = 0.4  # justo tras pulsar Intro, el programa recién lanzado aún podría recibir como suya la orden
 _DARK_COLORS = ("#0c0c0c", "#c50f1f", "#13a10e", "#c19c00", "#2f6fd8", "#881798", "#3a96dd", "#cccccc",
                 "#767676", "#e74856", "#16c60c", "#f9f1a5", "#5b9bf5", "#b4009e", "#61d6d6", "#f2f2f2")
@@ -200,8 +201,22 @@ class TerminalView(QAbstractScrollArea):
         """La carpeta en la que está ahora el intérprete, aunque se haya movido con cd. Si no se puede saber, la última a la que se le llevó."""
         found = None
         if self.session is not None:
-            found = prompt_folder(self.screen_.line_before_cursor()) if self._family == POWERSHELL else self.session.current_directory()
+            found = self._powershell_folder() if self._family == POWERSHELL else self.session.current_directory()
         return found if found and os.path.isdir(found) else self._current_folder or self.folder()
+
+    def _powershell_folder(self) -> str | None:
+        """La del indicador, que no le dice al sistema en qué carpeta está. Si la ruta no cabe, PowerShell puede partirlo él mismo con saltos
+        y dejar arriba el principio: se buscan las filas anteriores, y sirve solo si todo junto es un indicador y acaba en el cursor."""
+        text = self.screen_.line_before_cursor()
+        found = prompt_folder(text)
+        if found or not text.endswith(">"):
+            return found
+        for row in reversed(self.screen_.rows_above_line(_PROMPT_ROWS)):
+            text = row + text
+            if row.startswith("PS "):
+                found = prompt_folder(text)
+                return found if found is not None and text == f"PS {found}>" and os.path.isdir(found) else None
+        return None
 
     def restart_in(self, folder: str) -> None:
         """Otro intérprete, en otra carpeta: al pasar el panel de este equipo a un servidor, o al revés."""
