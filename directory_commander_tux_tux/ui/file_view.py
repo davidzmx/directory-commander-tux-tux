@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+from contextlib import contextmanager
 import os
 import sys
 import time
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QApplication,
                                QStyleOptionViewItem, QStyledItemDelegate, QTableView, QToolButton, QToolTip, QVBoxLayout,
                                QWidget)
 
-from ..core import archive, folder_formats, fsops, git_tools, qbittorrent, remote
+from ..core import archive, folder_formats, fsops, git_tools, qbittorrent, remote, view_zoom
 from ..core.config import THUMB_SIZES
 from ..core.bar_buttons import PATH
 from ..core.drives import list_drives
@@ -29,6 +30,7 @@ from .drag_drop import DropDecider, accept_drop, show_operation, start_drag
 from .hover_card import HoverCard
 from .icons import pixmap, themed
 from . import tag_icons
+from .zoom import wheel_step, zoomed_font
 from .model import COLUMNS, EntryRole, FileModel, GenerationRole, GitRole, StyleBackgroundRole, TagsRole, TorrentRole, folder_icon, torrent_text
 from ..core.i18n import N_, tr
 
@@ -543,7 +545,8 @@ class NameDelegate(QStyledItemDelegate):
     def name_rect(self, cell: QRect, entry, metrics, checkable: bool) -> QRect:
         """Lo que ocupa el archivo en la fila: casilla, icono y nombre, no el resto de la columna."""
         left = cell.left() + self._offset(entry)
-        width = NAME_PADDING + (CHECKBOX_WIDTH if checkable else 0) + metrics.horizontalAdvance(entry.display_name)
+        icon_extra = self.parent().iconSize().width() - 16 if self.parent() is not None else 0  # NAME_PADDING cuenta con un icono de 16
+        width = NAME_PADDING + icon_extra + (CHECKBOX_WIDTH if checkable else 0) + metrics.horizontalAdvance(entry.display_name)
         return QRect(left, cell.top(), min(width, cell.right() - left + 1), cell.height())
 
     def paint(self, painter, option, index) -> None:
@@ -647,8 +650,13 @@ class NameDelegate(QStyledItemDelegate):
 class TileDelegate(QStyledItemDelegate):
     """Vista de mosaicos: icono grande con nombre, tipo y tamaño."""
 
+    def _icon_size(self) -> int:
+        view = self.parent()
+        return view.iconSize().width() if view is not None else 48
+
     def sizeHint(self, option, index) -> QSize:
-        return QSize(262, 54)
+        size = self._icon_size()
+        return QSize(214 + size, max(54, size + 6))
 
     def paint(self, painter, option, index) -> None:
         entry = index.data(EntryRole)
@@ -658,9 +666,9 @@ class TileDelegate(QStyledItemDelegate):
         style = option.widget.style() if option.widget else None
         if style:
             style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
-        icon_rect = self.icon_rect(option.rect)
+        icon_rect = self.icon_rect(option.rect, self._icon_size())
         option.icon.paint(painter, icon_rect)
-        text_rect = option.rect.adjusted(58, 6, -4, -4)
+        text_rect = option.rect.adjusted(icon_rect.width() + 10, 6, -4, -4)
         details = entry.type_label if entry.is_dir else f"{entry.type_label} · {format_size(entry.effective_size)}"
         painter.save()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
@@ -688,8 +696,8 @@ class TileDelegate(QStyledItemDelegate):
         remember_badges(self.parent(), index, paint_generation_mark(painter, index, icon_rect))
 
     @staticmethod
-    def icon_rect(cell: QRect) -> QRect:
-        return QRect(cell.left() + 4, cell.top() + 4, 48, 48)
+    def icon_rect(cell: QRect, size: int = 48) -> QRect:
+        return QRect(cell.left() + 4, cell.top() + max(4, (cell.height() - size) // 2), size, size)
 
 
 _MAX_REMEMBERED_SIZES = 200_000
@@ -754,17 +762,18 @@ class ItemDelegate(QStyledItemDelegate):
         metrics = option.fontMetrics
         limit = view.name_limit * metrics.averageCharWidth() if view.name_limit and not view.name_width else 0
         marks = tuple(reserved_badges(index))
-        key = (entry.display_name, entry.depth, index.model().check_mode, metrics.height(), metrics.averageCharWidth(), limit, view.name_width, marks) if entry else None
+        icon_size = view.iconSize().width()
+        key = (entry.display_name, entry.depth, index.model().check_mode, metrics.height(), metrics.averageCharWidth(), limit, view.name_width, marks, icon_size) if entry else None
         size = self._sizes.get(key) if key else None
         if size is None:
             adv = metrics.horizontalAdvance(entry.display_name) if entry else 0
             check_w = (CHECKBOX_WIDTH + 2) if index.model().check_mode else 0
-            width = adv + 34 + check_w
+            width = adv + 18 + icon_size + check_w
             if limit:
                 # Un nombre larguísimo no ensancha toda su columna: se recorta por el medio, con «…», y entero se ve al pasar el ratón.
                 deco_w = option.decorationSize.width() if option.decorationSize.isValid() else 16
                 width = min(width, limit + deco_w + 12)
-            size = QSize(width + self._indent(index) + inline_marks_width(marks, option.font), metrics.height() + 3)
+            size = QSize(width + self._indent(index) + inline_marks_width(marks, option.font), max(metrics.height() + 3, icon_size + 4))
             if view.name_width:  # el ancho del nombre elegido a mano en detalles: el de cada columna, como mucho
                 size.setWidth(min(size.width(), view.name_width))
             if key:
@@ -909,7 +918,29 @@ class _DropMixin:
         QTimer.singleShot(0, lambda: self.drop_handler(paths, target, operation == "move", ask))
 
 
+def zoom_wheel(view, event) -> bool:
+    """Ctrl + rueda: amplía o reduce los iconos de la vista del panel (ver `zoom.wheel_step`). Devuelve si lo ha atendido."""
+    step = wheel_step(view, event)
+    if step is None:
+        return False
+    parent = view.parent()
+    while step and parent is not None and not hasattr(parent, "commandRequested"):
+        parent = parent.parent()
+    if step and parent is not None:
+        parent.commandRequested.emit(parent, "Set ZOOM=In" if step > 0 else "Set ZOOM=Out")
+    return True
+
+
 class DetailsView(_DropMixin, QTableView):
+    def wheelEvent(self, event) -> None:
+        """Ctrl + rueda del ratón: amplía o reduce los iconos, y las filas con ellos."""
+        if not zoom_wheel(self, event):
+            super().wheelEvent(event)
+
+    def set_icon_size(self, size: int) -> None:
+        self.setIconSize(QSize(size, size))
+        self.verticalHeader().setDefaultSectionSize(max(self.fontMetrics().height() + 5, size + 4))
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.hover_row = -1
@@ -1072,6 +1103,8 @@ class ItemsView(_DropMixin, QListView):
         self.name_limit = 0  # en la lista, el ancho máximo de una columna, en caracteres; 0 sin límite
         self.name_width = 0  # en píxeles: el de la columna del nombre en detalles, si se eligió a mano. Manda sobre el anterior
         self.thumb_size = 128
+        self.zoom: dict[str, int] = {}  # el tamaño de los iconos de cada vista que no es el de serie (core/view_zoom.py)
+        self.zoom_font = False  # la letra crece con los iconos
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)  # se ven el principio y la extensión
         self.level_colors = True
         self.pane_role = "single"
@@ -1088,6 +1121,9 @@ class ItemsView(_DropMixin, QListView):
         grid, icon, cell, wrap, horizontal = self.MODES[mode]
         if mode == "thumbnails":
             icon, cell = self.thumb_size, (self.thumb_size + 20, self.thumb_size + 44)
+        elif mode in view_zoom.LEVELS:
+            icon, cell = self.zoomed(mode, icon, cell)
+        self.setFont(zoomed_font(view_zoom.font_steps(self.zoom, mode) if self.zoom_font else 0))
         self.list_mode = mode == "list"
         # Con carpetas desplegadas cada fila mide distinto; en lista, además, por su nombre.
         self.setUniformItemSizes(not self.list_mode)
@@ -1104,6 +1140,18 @@ class ItemsView(_DropMixin, QListView):
         self.setGridSize(QSize(*cell) if cell else QSize())
         self.setWordWrap(grid)
         self.setItemDelegate(self._tile if mode == "tiles" else self._plain)
+
+    def zoomed(self, mode: str, icon: int, cell):
+        """El icono y la celda de esa vista con el zoom elegido: la celda crece con el icono."""
+        size = view_zoom.size_for(self.zoom, mode)
+        extra = size - icon
+        if mode == "smallicons":
+            cell = (cell[0] + 2 * extra, max(cell[1], size + 6))
+        elif mode == "largeicons":
+            cell = (max(cell[0], size + 56), cell[1] + extra)
+        elif mode == "tiles":
+            cell = (cell[0] + extra, max(cell[1], size + 10))
+        return size, cell
 
     def dataChanged(self, top_left, bottom_right, roles=()) -> None:
         super().dataChanged(top_left, bottom_right, roles)
@@ -1224,7 +1272,7 @@ class ItemsView(_DropMixin, QListView):
 
     def marker_at(self, index: QModelIndex, position: QPoint) -> bool:
         if self.itemDelegate() is self._tile:
-            icon = TileDelegate.icon_rect(self.visualRect(index))
+            icon = TileDelegate.icon_rect(self.visualRect(index), self.iconSize().width())
         else:
             option = QStyleOptionViewItem()
             self.initViewItemOption(option)
@@ -1258,26 +1306,9 @@ class ItemsView(_DropMixin, QListView):
         return index if self.full_row or self.name_rect(index).contains(position) else QModelIndex()
 
     def wheelEvent(self, event) -> None:
-        """Ctrl + rueda del ratón en miniaturas: zoom dinámico entre los tamaños configurables."""
-        if (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and getattr(self, "current_mode", "") == "thumbnails":
-            delta = event.angleDelta().y()
-            if delta:
-                parent = self.parent()
-                while parent is not None and not hasattr(parent, "commandRequested"):
-                    parent = parent.parent()
-                if parent is not None:
-                    current = self.thumb_size
-                    if delta > 0:
-                        larger = [s for s in THUMB_SIZES if s > current]
-                        target = larger[0] if larger else current
-                    else:
-                        smaller = [s for s in THUMB_SIZES if s < current]
-                        target = smaller[-1] if smaller else current
-                    if target != current:
-                        parent.commandRequested.emit(parent, f"Set THUMBNAILSIZE={target}")
-                event.accept()
-                return
-        super().wheelEvent(event)
+        """Ctrl + rueda del ratón: amplía o reduce los iconos (en miniaturas, entre los tamaños de las miniaturas)."""
+        if not zoom_wheel(self, event):
+            super().wheelEvent(event)
 
 
 def path_crumbs(path: str) -> list[tuple[str, str]]:
@@ -2458,7 +2489,19 @@ class FileView(QWidget):
     def current_view(self) -> QAbstractItemView:
         return self.details if self._uses_details() else self.thumbs
 
+    @contextmanager
+    def acting_on(self, entries):
+        """Mientras dura, lo seleccionado son esos elementos y no lo marcado en la lista: para el menú de una carpeta del árbol,
+        que ofrece lo mismo que el de la lista sin tener que abrirla ni tocar la selección del panel."""
+        previous, self._selection_override = getattr(self, "_selection_override", None), list(entries)
+        try:
+            yield
+        finally:
+            self._selection_override = previous
+
     def selected_entries(self):
+        if getattr(self, "_selection_override", None) is not None:
+            return list(self._selection_override)
         # No `selectedRows()`: exige todas las columnas, y un clic en miniaturas o lista solo marca la primera.
         rows = sorted({i.row() for i in self.details.selectionModel().selectedIndexes()})
         return [e for e in (self.model.entry(r) for r in rows) if e is not None]
@@ -2764,6 +2807,8 @@ class FileView(QWidget):
         self.details.horizontalHeader().setSortIndicator(header.sortIndicatorSection(), header.sortIndicatorOrder())
         self.set_folder_order(*other.folder_order)
         self.set_separate_sort(other.separate_sort)
+        self.set_thumbnail_size(other.thumbs.thumb_size)
+        self.set_zoom(other.thumbs.zoom, other.thumbs.zoom_font)
         self._history = list(other._history)
         self._history_pos = other._history_pos
 
@@ -2839,6 +2884,33 @@ class FileView(QWidget):
         self.details.level_colors = self.thumbs.level_colors = enabled
         self.details.viewport().update()
         self.thumbs.viewport().update()
+
+    def set_zoom(self, zoom: dict[str, int], font: bool = False) -> None:
+        """El tamaño de los iconos de cada vista (ver core/view_zoom.py) y si la letra crece con ellos. Vale para la vista que se ve
+        y para las demás al cambiar."""
+        zoom = view_zoom.clean(zoom)
+        size = view_zoom.size_for(zoom, "details")
+        details_font = zoomed_font(view_zoom.font_steps(zoom, "details") if font else 0)
+        if zoom == self.thumbs.zoom and font == self.thumbs.zoom_font and self.details.iconSize().width() == size:
+            return
+        self.thumbs.zoom, self.thumbs.zoom_font = zoom, font
+        self.details.setFont(details_font)
+        self.details.set_icon_size(size)
+        self._had_groups = True  # las filas de grupo miden distinto: que se recoloquen todas
+        self._apply_group_rows()
+        if self.view_mode in view_zoom.LEVELS and self.view_mode != "details":
+            self.thumbs.configure(self.view_mode)
+
+    def zoom_state(self) -> dict:
+        """Lo que se guarda en una sesión: el zoom de cada vista que no es el de serie y el tamaño de las miniaturas."""
+        return {"icons": dict(self.thumbs.zoom), "thumbnails": self.thumbs.thumb_size}
+
+    def restore_zoom_state(self, state, font: bool) -> None:
+        if not isinstance(state, dict):
+            return
+        if state.get("thumbnails") in THUMB_SIZES:
+            self.set_thumbnail_size(state["thumbnails"])
+        self.set_zoom(state.get("icons"), font)
 
     def set_thumbnail_size(self, size: int) -> None:
         if size == self.thumbs.thumb_size:

@@ -24,6 +24,7 @@ from .connection_led import LED_SIZE, paint_led
 from .drag_drop import DropDecider, accept_drop, folder_mime, show_operation, start_drag
 from .icons import themed
 from .tinted import tinted
+from .zoom import wheel_step, zoomed_font
 from ..core.i18n import tr
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
@@ -209,6 +210,8 @@ class FolderTree(QTreeWidget):
     filesDroppedMenu = Signal(list, str, bool)  # igual, soltando con el botón derecho: se pregunta qué hacer
     deviceActivated = Signal(str)  # un dispositivo sin montar: hay que montarlo antes de mostrarlo
     deviceMenuRequested = Signal(str, QPoint)  # el dispositivo y dónde va su menú
+    zoomRequested = Signal(int)
+    folderMenuRequested = Signal(str, QPoint)  # clic derecho en una carpeta: su ruta y dónde va el menú  # Ctrl + rueda: 1, más grande; -1, más pequeño
 
     def __init__(self, show_hidden: bool = False, parent=None) -> None:
         super().__init__(parent)
@@ -628,10 +631,26 @@ class FolderTree(QTreeWidget):
 
     def contextMenuEvent(self, event) -> None:
         item = self.itemAt(event.pos())
+        path = item.data(0, PATH_ROLE) if item is not None else ""
         if item is not None and item.data(0, DEVICE_ROLE):
             self.deviceMenuRequested.emit(item.data(0, DEVICE_ROLE), event.globalPos())
+        elif path and path != COMPUTER_PATH and not item.isDisabled():
+            self.setCurrentItem(item)
+            self.folderMenuRequested.emit(path, event.globalPos())
         else:
             super().contextMenuEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        step = wheel_step(self, event)
+        if step is None:
+            super().wheelEvent(event)
+        elif step:
+            self.zoomRequested.emit(step)
+
+    def set_zoom(self, size: int, font_steps: int = 0) -> None:
+        """El tamaño de sus iconos, y la letra `font_steps` puntos más grande (0: la de siempre). Las filas crecen con ellos."""
+        self.setIconSize(QSize(size, size))
+        self.setFont(zoomed_font(font_steps))
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem() is not None:

@@ -2680,6 +2680,12 @@
     "Amarillo": "Yellow",
     "Turquesa": "Teal",
     "Rosa": "Pink",
-    "Gris": "Gray"
+    "Gris": "Gray",
+    "Ampliar": "Zoom In",
+    "Reducir": "Zoom Out",
+    "Tamaño normal": "Reset Zoom",
+    "Set ZOOM admite In, Out o Reset": "Set ZOOM accepts In, Out or Reset",
+    "Con el zoom (Ctrl + rueda del ratón), agrandar también la letra": "With zoom (Ctrl + mouse wheel), also enlarge the text",
+    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Unchecked, zoom only enlarges the icons and the rows. Checked, the text grows one point per step"
   }
 }

@@ -237,6 +237,8 @@ DEFAULTS: dict = {
     "pane_free_space": "other_disk",  # con la barra general, en qué paneles se ve también el espacio libre: other_disk, always o never
     "list_column_chars": 50,  # el ancho máximo de las columnas de la vista de lista; 0 sin límite
     "thumbnail_size": 128,
+    "tree_zoom": {},  # el tamaño de los iconos de cada árbol de carpetas que no es el de serie (core/view_zoom.py)
+    "view_zoom_font": False,  # con el zoom de un panel (Ctrl + rueda), agrandar también la letra (core/view_zoom.py)
     "video_thumbnails": "four",  # four: cuatro fotogramas y la duración; one: uno; off: el icono
     "folder_previews": True,  # las carpetas, en las miniaturas, con las primeras imágenes de dentro
     "show_generation_marks": False,  # las marcas de prompt y workflow de las imágenes y vídeos generados con IA; se muestran con su botón

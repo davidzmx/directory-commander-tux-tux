@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import APP_NAME, REPO_URL, __version__
+from ..core import view_zoom
 from ..core import sessions, archive, bar_buttons, commands, context_menu, desktop_apps, devices, favorites, file_styles, file_tags, file_type_colors, folder_colors, file_compare, frequent, fsops, git_tools, listing, pane_colors, platform_utils, remote, rename, service_menus, share_server, shells, shortcuts, styles, tab_names, tab_settings, windows_shell
 from ..core.config import (COMMAND_TIPS, COMPARE_COMMAND, DEFAULT_SORTS, GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, STYLE_RENAMES, THUMB_SIZES,
                            TORRENT_MARK_KINDS, VIDEO_THUMBNAILS, Config, clamp_setting)
@@ -115,6 +116,9 @@ MENU_ITEMS = [
     (N_("&Ver"), N_("Iconos grandes"), "largeicons", "Ctrl+4", "Set VIEW=LargeIcons", False),
     (N_("&Ver"), N_("Mosaicos"), "tile", "Ctrl+5", "Set VIEW=Tiles", False),
     (N_("&Ver"), N_("Miniaturas"), "thumbnails", "Ctrl+6", "Set VIEW=Thumbnails", False),
+    (N_("&Ver"), N_("Ampliar"), "zoomin", "Ctrl++;Ctrl+=", "Set ZOOM=In", False),
+    (N_("&Ver"), N_("Reducir"), "zoomout", "Ctrl+-", "Set ZOOM=Out", False),
+    (N_("&Ver"), N_("Tamaño normal"), "zoomactual", "Ctrl+0", "Set ZOOM=Reset", False),
     (N_("&Ver"), None, None, None, None, False),
     (N_("&Ver"), N_("Un panel"), "single", None, "Set DUAL=Off", False),
     (N_("&Ver"), N_("Doble panel vertical"), "dualdisplay", None, "Set DUAL=Vertical", False),
@@ -819,6 +823,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.config = config or Config()
+        self._applied_thumbnail_size = self._thumbnail_size()  # el de Preferencias; al cambiarlo allí se aplica a todos los paneles
         file_tags.use(os.path.join(self.config.directory, file_tags.DB_NAME))  # la lista propia, donde el archivo no puede guardarlas
         file_styles.use(os.path.join(self.config.directory, file_styles.DB_NAME))
         self._temp_dirs: list[str] = []
@@ -1238,6 +1243,9 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.tree = FolderTree(self._tree_shows_hidden())
         self.tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
         self.tree.set_folder_icon_colors(self.folder_icon_colors())
+        self.tree.zoomRequested.connect(lambda step: self.zoom_tree(self.tree, step))
+        self.tree.folderMenuRequested.connect(lambda path, where: self.show_tree_folder_menu(self.source, path, where))
+        self._apply_tree_zoom(self.tree)
         self.tree.pathActivated.connect(self._tree_path_activated)
         self.tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.source, paths, target, move))
         self.tree.filesDroppedMenu.connect(lambda paths, target, move: self._files_dropped_menu(self.source, paths, target, move))
@@ -1365,6 +1373,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         tree = FolderTree(self._tree_shows_hidden())
         tree.set_show_drive_size(self.config.get("tree_drive_size") is True)
         tree.set_folder_icon_colors(self.folder_icon_colors())
+        tree.zoomRequested.connect(lambda step: self.zoom_tree(tree, step))
+        tree.folderMenuRequested.connect(lambda path, where: self.show_tree_folder_menu(self.groups[self.pane_trees.index(tree)].current, path, where))
         # Busca su número cada vez: al cerrar otro panel puede cambiar.
         tree.pathActivated.connect(lambda path: self._pane_tree_activated(self.pane_trees.index(tree), path))
         tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.groups[self.pane_trees.index(tree)].current, paths, target, move))
@@ -1386,6 +1396,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.sides[side].setStretchFactor(1, 1)
         self.pane_trees.append(tree)
         self.tree_panels.append(panel)
+        self._apply_tree_zoom(tree)
 
     def _build_terminal(self, index: int) -> None:
         """Una terminal: la de un panel ocupa el sitio libre junto a él y la general el de ambos. Arranca la primera vez que se muestra."""
@@ -2676,6 +2687,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         view.set_resort_on_change(self.config.get("resort_on_change") is True)
         view.set_list_name_limit(self._list_name_limit())
         view.set_thumbnail_size(self._thumbnail_size())
+        view.set_zoom({}, self.config.get(view_zoom.FONT_KEY) is True)
         self._apply_previews(view)
         column = self.config.get("default_sort", "type")
         folders = self.config.get("default_folder_sort", "name")
@@ -4196,6 +4208,45 @@ class MainWindow(ExtraCommands, QMainWindow):
         for view in self.all_views():
             view.set_thumbnail_size(size)
 
+    def _tree_zoom_key(self, tree) -> str:
+        """Con qué nombre se guarda el zoom de ese árbol: el general, o el del panel de su lado."""
+        return "tree" if tree is self.tree else f"pane{self.pane_trees.index(tree) + 1}"
+
+    def _apply_tree_zoom(self, tree) -> None:
+        size = view_zoom.tree_size(self.config.get(view_zoom.TREE_KEY), self._tree_zoom_key(tree))
+        steps = view_zoom.TREE_LEVELS.index(size) if self.config.get(view_zoom.FONT_KEY) is True else 0
+        tree.set_zoom(size, steps)
+
+    def zoom_tree(self, tree, step: int) -> None:
+        """Un paso más grande (1), más pequeño (-1) o como de serie (0), solo en ese árbol. Se guarda y dura entre sesiones."""
+        zoom = view_zoom.tree_stepped(self.config.get(view_zoom.TREE_KEY), self._tree_zoom_key(tree), step)
+        if zoom != view_zoom.clean_tree(self.config.get(view_zoom.TREE_KEY)):
+            self.config[view_zoom.TREE_KEY] = zoom
+            self._save_config()
+        self._apply_tree_zoom(tree)
+
+    def _set_zoom(self, value: str) -> None:
+        """In, Out o Reset: los iconos de la vista del panel activo, más grandes, más pequeños o como de serie. Solo en ese panel, y
+        cada vista con su tamaño. En miniaturas, entre los tamaños de las miniaturas; Reset, al de Preferencias."""
+        step = {"in": 1, "out": -1, "reset": 0}.get(value.strip().lower())
+        if step is None:
+            raise ValueError(tr("Set ZOOM admite In, Out o Reset"))
+        focused = QApplication.focusWidget()
+        if isinstance(focused, FolderTree) and focused in self.all_trees():  # Ctrl++, Ctrl+- y Ctrl+0 con el foco en un árbol: ese árbol
+            self.zoom_tree(focused, step)
+            return
+        mode = self.source.view_mode
+        if mode == "thumbnails":
+            current = self.source.thumbs.thumb_size  # el que se ve en el panel
+            position = THUMB_SIZES.index(current) if current in THUMB_SIZES else THUMB_SIZES.index(self._thumbnail_size())
+            target = self._thumbnail_size() if step == 0 else THUMB_SIZES[max(0, min(len(THUMB_SIZES) - 1, position + step))]
+            if target != current:
+                self.source.set_thumbnail_size(target)
+            return
+        if mode not in view_zoom.LEVELS:
+            return  # la tira de fotogramas no se amplía
+        self.source.set_zoom(view_zoom.stepped(self.source.thumbs.zoom, mode, step), self.config.get(view_zoom.FONT_KEY) is True)
+
     def _set_thumbnailsize(self, value: str) -> None:
         try:
             size = int(value)
@@ -5274,6 +5325,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         if current is not None and self._style_layout(current) != self._applied_style:
             self.apply_style(current["name"])  # se ha cambiado el estilo que está en uso, o se ha eliminado
         self._update_preview()
+        thumbnails_changed = self._thumbnail_size() != self._applied_thumbnail_size
+        self._applied_thumbnail_size = self._thumbnail_size()
         for view in self.all_views():
             view.hover_enabled = bool(self.config.get("hover_info", True))
             view.hover_card.ffmpeg_dir = self.config.get("ffmpeg_dir", "")
@@ -5284,8 +5337,12 @@ class MainWindow(ExtraCommands, QMainWindow):
             view.set_resort_on_change(self.config.get("resort_on_change") is True)
             view.set_separate_sort(self.config.get("separate_sort") is True)
             view.set_list_name_limit(self._list_name_limit())
-            view.set_thumbnail_size(self._thumbnail_size())
+            if thumbnails_changed:  # el de Preferencias es el de serie: si no se ha cambiado, cada panel conserva su zoom
+                view.set_thumbnail_size(self._thumbnail_size())
+            view.set_zoom(view.thumbs.zoom, self.config.get(view_zoom.FONT_KEY) is True)
             self._apply_previews(view)
+        for tree in self.all_trees():
+            self._apply_tree_zoom(tree)
 
     def customize_bars(self, bar: str = "", parent: QWidget | None = None) -> None:
         """Lo que hace «Personalizar…». Después de cerrarse el menú desde el que se pide."""
@@ -5871,6 +5928,47 @@ class MainWindow(ExtraCommands, QMainWindow):
                 action.setText(shown[action.text()])
         return menu
 
+    def build_tree_folder_menu(self, view: FileView, path: str) -> QMenu:
+        """El menú de una carpeta del árbol: el mismo que el de esa carpeta en la lista, con lo que el panel tiene personalizado,
+        sin lo que solo tiene sentido allí. Hay que abrirlo dentro de `view.acting_on`, como hace `show_tree_folder_menu`."""
+        with view.acting_on([entry_from_path(path)]):
+            menu = self.build_file_menu(view)
+        drop = {tr("Duplicar aquí"), tr("Tamaño de las miniaturas")}  # duplicaría en la carpeta del panel; las miniaturas son del panel
+        for action in list(menu.actions()):
+            if action.text() in drop:
+                menu.removeAction(action)
+            elif action.text() == tr("Renombrar"):  # en la lista se escribe sobre el nombre; aquí, en una ventanita
+                rename = QAction(action.icon(), action.text(), menu)
+                rename.setEnabled(action.isEnabled())
+                rename.triggered.connect(lambda _checked=False: self._rename_from_tree(path))
+                menu.insertAction(action, rename)
+                menu.removeAction(action)
+        previous = None
+        for action in list(menu.actions()):  # sin separadores seguidos ni al principio o al final
+            if action.isSeparator() and (previous is None or previous.isSeparator()):
+                menu.removeAction(action)
+            else:
+                previous = action
+        if previous is not None and previous.isSeparator():
+            menu.removeAction(previous)
+        return menu
+
+    def show_tree_folder_menu(self, view: FileView, path: str, where: QPoint) -> None:
+        if view is None:
+            return
+        self._view_activated(view)  # los comandos actúan desde el panel de ese árbol
+        with view.acting_on([entry_from_path(path)]):
+            self.build_tree_folder_menu(view, path).exec(where)
+
+    def _rename_from_tree(self, path: str) -> None:
+        current = os.path.basename(path.rstrip("/\\"))
+        name = self._ask_text(tr("Renombrar"), tr("Nombre nuevo:"), current)
+        if name and name != current:
+            try:
+                self.viewer_rename(path, name)
+            except (OSError, ValueError) as exc:
+                self._report(str(exc))
+
     def _arrange_menu(self, menu: QMenu, which: str) -> QMenu:
         """Deja el menú como se configuró en las preferencias. `shell_before` es la entrada delante de la que van
         las opciones de otros programas (None: al final). Si están ocultas, `shell_wanted` evita pedirlas a Windows."""
@@ -6183,11 +6281,15 @@ class MainWindow(ExtraCommands, QMainWindow):
         """Lo que solo guarda una sesión con nombre: en cada panel, la pestaña elegida y cómo se ve cada una, y qué panel estaba activo."""
         current_tabs = session.get("current_tabs") if isinstance(session.get("current_tabs"), list) else []
         view_modes = session.get("view_modes") if isinstance(session.get("view_modes"), list) else []
+        view_zooms = session.get("view_zooms") if isinstance(session.get("view_zooms"), list) else []
         for side, group in enumerate(self.groups):
             modes = view_modes[side] if side < len(view_modes) and isinstance(view_modes[side], list) else []
             for view, mode in zip(group.views(), modes):
                 if mode == "details" or mode in view.thumbs.MODES:  # lo guardado puede venir editado a mano
                     view.set_view_mode(mode)
+            zooms = view_zooms[side] if side < len(view_zooms) and isinstance(view_zooms[side], list) else []
+            for view, zoom in zip(group.views(), zooms):
+                view.restore_zoom_state(zoom, self.config.get(view_zoom.FONT_KEY) is True)
             wanted = current_tabs[side] if side < len(current_tabs) else 0
             if isinstance(wanted, int) and 0 <= wanted < group.count():
                 group.setCurrentIndex(wanted)
@@ -6232,6 +6334,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             "active_side": self.active_side,
             "current_tabs": [group.currentIndex() for group in self.groups],
             "view_modes": [[v.view_mode for v in group.views()] for group in self.groups],
+            "view_zooms": [[v.zoom_state() for v in group.views()] for group in self.groups],
             "tabs": [[v.path for v in group.views()] for group in self.groups],
             "tab_names": [[v.tab_name for v in group.views()] for group in self.groups],
             "dual": self.dual,
