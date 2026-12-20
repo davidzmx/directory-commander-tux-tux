@@ -7923,3 +7923,16 @@ def test_tab_close_buttons_turn_red_on_hover(window):
     assert button.icon().cacheKey() == themed("close", "#ffffff").cacheKey()
     QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
     assert button.icon().cacheKey() == themed("close").cacheKey()
+
+
+def test_a_folder_collapsed_during_a_reload_stays_collapsed(long_list):
+    """La carpeta empieza a leerse con una subcarpeta desplegada, y mientras tanto se pliega: al terminar la lectura no vuelve a desplegarse."""
+    view = long_list
+    model = view.model
+    sub = os.path.join(model.path, "subcarpeta")
+    expand(view, "subcarpeta")
+    model.load(model.path, model.show_hidden, resort=False)  # la lectura empieza con ella desplegada
+    model.set_expanded(model.entry(row_of(view, "subcarpeta")), False)
+    assert model.rowCount() == 153
+    assert wait_until(lambda: model._loading is None, 15)
+    assert not model.is_expanded(sub) and model.rowCount() == 153

@@ -575,6 +575,7 @@ class FileModel(QAbstractTableModel):
             self._children.clear()
             self._childless.clear()
         expanded = self._expanded | self._expanding
+        unfolding = set(self._expanding)
 
         def work(sink):
             entries = list_dir(path, show_hidden, flat, lambda: sink.is_cancelled)
@@ -600,14 +601,18 @@ class FileModel(QAbstractTableModel):
         self._in_archive = path == COMPUTER_PATH or archive.split_archive_path(path) is not None
         self._loading = run_bg(
             work,
-            on_done=lambda value: self._loaded(generation, value, previous, expanded),
+            on_done=lambda value: self._loaded(generation, value, previous, expanded, unfolding),
             on_error=lambda exc: self._failed(generation, exc),
         )
 
-    def _loaded(self, generation: int, value, previous: dict[str, int] | None = None, expanded: set[str] | None = None) -> None:
+    def _loaded(self, generation: int, value, previous: dict[str, int] | None = None, expanded: set[str] | None = None,
+                unfolding: set[str] | None = None) -> None:
+        """`expanded`: las que se leyeron con la carpeta. `unfolding`: de ellas, las que aún se estaban desplegando. Las que se plegaron mientras
+        tanto ya no están en ninguno de los dos conjuntos del modelo, y no vuelven a desplegarse."""
         if generation != self._generation:
             return
         requested = expanded or set()
+        pending = (unfolding or set()) & self._expanding
         self._expanding -= requested  # las que se estaban desplegando ya vienen en esta lectura
         entries, children, disk, self._tags, self._styles = value
         if previous:
@@ -630,7 +635,6 @@ class FileModel(QAbstractTableModel):
             if path in self._children:
                 children.setdefault(path, self._children[path])
         self._children = children
-        pending = requested - self._expanded
         self._childless.update(path for path in pending if path in children and not children[path])  # se desplegaba y está vacía
         self._expanded = (self._expanded | {path for path in pending if children.get(path)}) & set(children)
         self._rows = self._build_rows()

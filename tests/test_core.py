@@ -1030,6 +1030,19 @@ def wait_for(predicate, seconds=5.0):
     return False
 
 
+def settled_bytes(sink, quiet=0.25, seconds=10.0) -> int:
+    """Lo copiado cuando lleva `quiet` segundos sin cambiar."""
+    end = time.monotonic() + seconds
+    value, since = sink.transfer.bytes_done, time.monotonic()
+    while time.monotonic() < end:
+        time.sleep(0.02)
+        if sink.transfer.bytes_done != value:
+            value, since = sink.transfer.bytes_done, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            return value
+    raise AssertionError(f"la copia no se detiene: {value}")
+
+
 def test_pause_stops_the_copy_until_resumed(tmp_path, monkeypatch):
     slow_writes(monkeypatch)
     src = big_file(tmp_path / "grande.bin", 8)
@@ -1039,10 +1052,10 @@ def test_pause_stops_the_copy_until_resumed(tmp_path, monkeypatch):
     thread, outcome = run_in_thread(lambda: fsops.transfer([src], str(dest), sink=sink))
     assert wait_for(lambda: sink.transfer and sink.transfer.bytes_done > 0)
     sink.pause()
-    time.sleep(0.1)
-    stopped_at = sink.transfer.bytes_done
-    time.sleep(0.2)
-    assert sink.transfer.bytes_done == stopped_at and thread.is_alive()
+    # El fragmento que ya se estaba escribiendo termina, y en un equipo lento puede tardar: se espera a que deje de avanzar.
+    stopped_at = settled_bytes(sink)
+    time.sleep(0.3)
+    assert sink.transfer.bytes_done == stopped_at < 8 * 1024 * 1024 and thread.is_alive()
     sink.resume()
     thread.join(10)
     assert not thread.is_alive() and outcome["result"].ok and (dest / "grande.bin").stat().st_size == 8 * 1024 * 1024

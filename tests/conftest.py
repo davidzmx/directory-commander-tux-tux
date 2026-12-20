@@ -91,3 +91,15 @@ def no_leftover_tag_store():
 
     file_tags.use(None)
     file_styles.use(None)
+
+
+EXIT_WAIT_SECONDS = 120
+
+
+def pytest_unconfigure(config):
+    """Acabadas las pruebas, Python aún espera a los hilos que sigan trabajando, también los de Qt. Si alguno no termina, en vez de quedarse
+    colgado hasta que el CI lo corte, se escribe dónde está cada hilo y se sale con error."""
+    import faulthandler
+    import sys
+
+    faulthandler.dump_traceback_later(EXIT_WAIT_SECONDS, exit=True, file=sys.__stderr__)
