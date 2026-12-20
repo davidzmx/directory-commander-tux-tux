@@ -23,6 +23,7 @@ _DIGITS = re.compile(r"(\d+)")
 COMPUTER_PATH = "<computer>"
 _RESULTS_PREFIX = "<resultados:"
 _results: dict[str, list[str]] = {}  # las colecciones de resultados de búsqueda: no se guardan al salir
+_remote_entries: dict[str, "Entry"] = {}  # lo encontrado en un servidor, por ruta: ver `remember_remote_entry`
 COMPUTER_LABEL = tr("Este equipo")
 FOLDER_CHECK_SECONDS = 0.25
 
@@ -99,12 +100,35 @@ def results_exist(path: str) -> bool:
     return is_results(path) and results_name(path) in _results
 
 
+def remember_remote_entry(entry: Entry) -> None:
+    """Lo que la búsqueda encontró en un servidor, con sus datos: al mostrar los resultados no hay que preguntarle por cada uno."""
+    _remote_entries[entry.path] = entry
+
+
+def forget_remote_entries(paths) -> None:
+    """Lo que el programa ha borrado, movido o renombrado en un servidor deja de estar en los resultados; con una carpeta, también lo de dentro."""
+    for path in paths:
+        prefix = path.rstrip("/") + "/"
+        for known in [known for known in _remote_entries if known == path or known.startswith(prefix)]:
+            del _remote_entries[known]
+
+
+def _remote_result(path: str) -> Entry:
+    """Lo guardado al encontrarlo o, si no se tiene, preguntado al servidor."""
+    found = _remote_entries.get(path)
+    if found is None:
+        from . import remote
+        found = _remote_entries[path] = remote.stat_entry(path)
+    return found
+
+
 def _list_results(name: str) -> list[Entry]:
-    """Lo que ya no existe deja de contar: se ha podido borrar desde la propia lista."""
+    """Lo que ya no existe deja de contar: se ha podido borrar desde la propia lista. Lo de un servidor no se vuelve a comprobar cada vez,
+    porque serían tantas preguntas como resultados: solo deja de contar si lo cambia este programa."""
     entries = []
     for path in _results.get(name, []):
         try:
-            entries.append(entry_from_path(path))
+            entries.append(_remote_result(path) if path.startswith(REMOTE_PREFIXES) else entry_from_path(path))
         except OSError:
             location = archive.split_archive_path(path)
             if location is not None and location[1]:

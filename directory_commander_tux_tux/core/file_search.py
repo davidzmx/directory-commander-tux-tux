@@ -6,6 +6,7 @@ En Linux busca `find`, y aquí solo se comprueba después lo que `find` no sabe 
 from __future__ import annotations
 
 import fnmatch
+import functools
 import os
 import re
 import select
@@ -22,7 +23,9 @@ from datetime import date, datetime, timedelta
 from datetime import time as day_time
 
 from . import archive
+from .archive import REMOTE_PREFIXES
 from .i18n import tr
+from . import listing
 from .listing import CONTENT_TYPES, _is_hidden, _windows_attrs
 
 UNITS = {"bytes": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
@@ -343,20 +346,21 @@ def prepare(state: dict, is_cancelled=None) -> Search:
 
 
 # ---------------------------------------------------------------- recorrer
-def is_excluded(path: str, name: str, patterns: list[str]) -> bool:
-    """Un nombre o una ruta, con comodines. «carpeta\\*» es lo mismo que la carpeta: no se entra en ella."""
-    fold = str.casefold if sys.platform == "win32" else (lambda text: text)
+def is_excluded(path: str, name: str, patterns: list[str], sep: str = os.sep) -> bool:
+    """Un nombre o una ruta, con comodines. «carpeta\\*» es lo mismo que la carpeta: no se entra en ella. `sep`: el de la ruta, que en un
+    servidor es siempre «/»."""
+    fold = str.casefold if sys.platform == "win32" and sep == os.sep else (lambda text: text)
     path, name = fold(path), fold(name)
     for raw in patterns:
         pattern = fold(raw)
         if pattern.endswith(("\\*", "/*")):
             pattern = pattern[:-2]
-        if fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, f"*{os.sep}{pattern}"):
+        if fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, f"*{sep}{pattern}"):
             return True
     return False
 
 
-def _walk(state: dict, is_cancelled, denied: list[str], archives_only: bool = False):
+def _walk(state: dict, is_cancelled, denied: list[str], archives_only: bool = False, on_folder=None):
     excludes = state.get("exclude", [])
     for root in state.get("roots", []):
         pending = [root]
@@ -364,6 +368,8 @@ def _walk(state: dict, is_cancelled, denied: list[str], archives_only: bool = Fa
             if is_cancelled and is_cancelled():
                 return
             folder = pending.pop()
+            if on_folder:
+                on_folder(folder)
             try:
                 with os.scandir(folder) as it:
                     found = list(it)
@@ -403,11 +409,105 @@ def _archive_items(path: str, denied: list[str]):
                    member.mtime, member.mtime, member.mtime, in_archive=True)
 
 
+# ---------------------------------------------------------------- en un servidor
+def _asks_for_text(state: dict) -> bool:
+    if state.get("advanced"):
+        return any(clause.get("field") == "content" and clause.get("value", {}).get("text") for clause in state.get("clauses", ()))
+    return bool(state["content"].get("text"))
+
+
+def _asks_for_creation(state: dict) -> bool:
+    if state.get("advanced"):
+        return any(clause.get("field") == "date" and clause.get("value", {}).get("field") == "created" for clause in state.get("clauses", ()))
+    return state["date"].get("op", "ignore") != "ignore" and state["date"].get("field") == "created"
+
+
+def remote_limits(state: dict) -> list[str]:
+    """Lo pedido que en un servidor no se hace igual que en este equipo."""
+    notes = []
+    if _asks_for_text(state):
+        notes.append(tr("En un servidor no se busca el texto dentro de los archivos: habría que descargarlos. Ahí no se encuentra nada que lo pida"))
+    if state.get("archives"):
+        notes.append(tr("En un servidor no se mira dentro de los comprimidos"))
+    if _asks_for_creation(state):
+        notes.append(tr("Un servidor no da la fecha de creación: se usa la de modificación"))
+    return notes
+
+
+def _walk_server(state: dict, root: str, is_cancelled, denied: list[str], on_folder=None):
+    """Como `_walk`, pidiendo cada carpeta al servidor con un canal propio, para no hacer esperar al panel que lo muestra. Da (elemento, Entry).
+    No entra en los enlaces a carpetas: podrían llevar a una de más arriba y no acabar nunca."""
+    from . import remote
+
+    connection = remote.connection_for(root)
+    channel = connection.new_sftp()
+    excludes = state.get("exclude", [])
+    try:
+        pending = [remote.normalize(root)]
+        while pending:
+            if is_cancelled and is_cancelled():
+                return
+            folder = pending.pop()
+            if on_folder:
+                on_folder(folder)
+            try:
+                found = channel.listdir_attr(remote.inner_of(folder))
+            except OSError as exc:
+                if isinstance(exc, TimeoutError) or not connection.alive:
+                    raise remote.ConnectionLost(connection.server) from exc
+                denied.append(folder)
+                continue
+            except Exception as exc:  # paramiko avisa de un canal cerrado con su propia excepción
+                raise remote.ConnectionLost(connection.server) from exc
+            for attrs in found:
+                if is_cancelled and is_cancelled():
+                    return
+                try:
+                    entry = remote._entry(channel, folder, attrs)
+                except OSError:
+                    continue
+                if is_excluded(remote.inner_of(entry.path), entry.name, excludes, "/"):
+                    continue
+                mode = attrs.st_mode or 0
+                accessed = float(getattr(attrs, "st_atime", 0) or entry.mtime)
+                item = Item(entry.path, entry.name, entry.is_dir, entry.size, entry.mtime, entry.mtime, accessed,
+                            "-" if mode & stat.S_IWUSR else "r", entry.hidden)
+                if entry.is_dir:
+                    if state.get("exclude_hidden") and entry.hidden:
+                        continue
+                    if state.get("subfolders", True) and not entry.is_link:
+                        pending.append(entry.path)
+                yield item, entry
+    finally:
+        try:
+            channel.close()
+        except Exception:  # noqa: BLE001 - con la conexión cortada, cerrar también puede fallar
+            pass
+
+
+def _search_server(state: dict, root: str, search: "Search", collector: "_Collector", is_cancelled, on_folder) -> None:
+    """Lo que encuentra se guarda con sus datos: al mostrar los resultados no hay que volver a preguntar al servidor por cada uno."""
+    from . import remote
+
+    try:
+        for item, entry in _walk_server(state, root, is_cancelled, collector.found.denied, on_folder):
+            if is_cancelled and is_cancelled():
+                break
+            if search.matches(item):
+                listing.remember_remote_entry(entry)
+                collector.add(item.path)
+    except remote.ConnectionLost as exc:
+        collector.found.notes.append(tr("Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces", server=remote.short_server(exc.server)))
+    except OSError as exc:  # sin conexión con ese servidor
+        collector.found.notes.append(str(exc))
+
+
 @dataclass
 class Found:
     paths: list[str] = field(default_factory=list)
     denied: list[str] = field(default_factory=list)  # carpetas o comprimidos en los que no se pudo mirar
     cancelled: bool = False
+    notes: list[str] = field(default_factory=list)  # lo que no se ha podido hacer como se pidió, para decirlo al terminar
 
 
 class _Collector:
@@ -428,19 +528,36 @@ class _Collector:
         self._pending = []
 
 
-def run_search(state: dict, is_cancelled=None, on_batch=None) -> Found:
+def is_remote_root(path: str) -> bool:
+    return path.startswith(REMOTE_PREFIXES)
+
+
+def run_search(state: dict, is_cancelled=None, on_batch=None, on_folder=None) -> Found:
+    """`on_folder(carpeta)`: en cuál se está mirando, desde el hilo que busca y muy a menudo; quien lo enseñe decide cada cuánto."""
     search = prepare(state, is_cancelled)
     collector = _Collector(on_batch)
-    if uses_command():
-        _run_command(state, search, collector, is_cancelled)
-        items = _walk(state, is_cancelled, collector.found.denied, archives_only=True) if state.get("archives") else ()
-    else:
-        items = _walk(state, is_cancelled, collector.found.denied)
-    for item in items:
-        if is_cancelled and is_cancelled():
-            break
-        if search.matches(item):
-            collector.add(item.path)
+    roots = state.get("roots", [])
+    local = {**state, "roots": [root for root in roots if not is_remote_root(root)]}
+    servers = [root for root in roots if is_remote_root(root)]
+    if local["roots"]:
+        if on_folder:
+            on_folder(local["roots"][0])  # hasta que `find` diga por dónde va
+        if uses_command():
+            _run_command(local, search, collector, is_cancelled, on_folder)
+            items = _walk(local, is_cancelled, collector.found.denied, archives_only=True, on_folder=on_folder) if state.get("archives") else ()
+        else:
+            items = _walk(local, is_cancelled, collector.found.denied, on_folder=on_folder)
+        for item in items:
+            if is_cancelled and is_cancelled():
+                break
+            if search.matches(item):
+                collector.add(item.path)
+    if servers:
+        collector.found.notes += remote_limits(state)
+        for root in servers:
+            if is_cancelled and is_cancelled():
+                break
+            _search_server(state, root, search, collector, is_cancelled, on_folder)
     collector.flush()
     collector.found.cancelled = bool(is_cancelled and is_cancelled())
     return collector.found
@@ -449,6 +566,16 @@ def run_search(state: dict, is_cancelled=None, on_batch=None) -> Found:
 # ---------------------------------------------------------------- el comando de Linux
 def uses_command() -> bool:
     return sys.platform != "win32" and shutil.which("find") is not None
+
+
+@functools.lru_cache(maxsize=1)
+def find_reports_folders() -> bool:
+    """El `find` de GNU puede escribir cada carpeta en la que entra en otro archivo (`-fprint`), aparte de lo que encuentra. El de macOS no."""
+    try:
+        found = subprocess.run(["find", "--version"], capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return b"GNU" in found.stdout
 
 
 def _glob_text(text: str) -> str:
@@ -584,8 +711,9 @@ def _exclude_tests(state: dict) -> list[str]:
     return ["(", *options[1:], ")", "-prune", "-o"] if options else []
 
 
-def build_command(state: dict) -> Command:
-    """`find` con todo lo que sabe hacer. Lo demás se apunta en `python_checks`."""
+def build_command(state: dict, folders_to: str | None = None) -> Command:
+    """`find` con todo lo que sabe hacer. Lo demás se apunta en `python_checks`. `folders_to`: el archivo en el que escribir cada carpeta en la
+    que entra, para saber por dónde va; no se enseña, porque el que se copie en una terminal no lo necesita."""
     checks: list[str] = []
     tests: list[str] = []
     if state.get("advanced"):
@@ -624,6 +752,9 @@ def build_command(state: dict) -> Command:
     roots = state.get("roots", []) or ["."]
     depth = ["-mindepth", "1"] + ([] if state.get("subfolders", True) else ["-maxdepth", "1"])
     print_part = ["(", *tests, ")", "-print0"] if tests else ["-print0"]
+    if folders_to and state.get("subfolders", True):
+        # Se escribe y no cuenta: «-false» hace que siga, y que la carpeta se compruebe como cualquier otro elemento.
+        print_part = ["(", "-type", "d", "-fprint", folders_to, "-false", ")", "-o", *print_part]
     environment = {"LC_ALL": "C.UTF-8"} if state["content"].get("utf8") and state["content"].get("text") else {}
     # -H: sin él, una carpeta que es un enlace simbólico no se recorre y no se encontraría nada dentro de ella.
     return Command(["find", "-H", *roots, *depth, *_exclude_tests(state), *print_part], checks, environment)
@@ -642,15 +773,27 @@ def describe_command(command: Command) -> str:
     return text
 
 
-def _run_command(state: dict, search: Search, collector: _Collector, is_cancelled) -> None:
-    command = build_command(state)
-    # En su propio grupo: al cancelar hay que parar también el grep que esté leyendo un archivo.
-    process = subprocess.Popen(command.argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                               env={**os.environ, **command.environment}, start_new_session=True)
+def _run_command(state: dict, search: Search, collector: _Collector, is_cancelled, on_folder=None) -> None:
+    folders = None
+    if on_folder and state.get("subfolders", True) and find_reports_folders():
+        reader, writer = os.pipe()
+        folders = os.fdopen(reader, "rb", buffering=0)
+    try:
+        command = build_command(state, f"/dev/fd/{writer}" if folders else None)
+        # En su propio grupo: al cancelar hay que parar también el grep que esté leyendo un archivo.
+        process = subprocess.Popen(command.argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                   env={**os.environ, **command.environment}, start_new_session=True, pass_fds=(writer,) if folders else ())
+    except BaseException:
+        if folders:
+            folders.close()
+        raise
+    finally:
+        if folders:
+            os.close(writer)  # solo lo tiene abierto `find`: al terminar, la lectura acaba
     only_checks = _residual_state(state, command)
     residual = prepare(only_checks, is_cancelled) if only_checks is not None else None
-    tail = errors = b""
-    streams = {process.stdout, process.stderr}
+    tail = errors = folder_tail = b""
+    streams = {process.stdout, process.stderr} | ({folders} if folders else set())
     try:
         while streams:
             if is_cancelled and is_cancelled():
@@ -662,6 +805,11 @@ def _run_command(state: dict, search: Search, collector: _Collector, is_cancelle
                     streams.discard(stream)
                 elif stream is process.stderr:
                     errors += chunk
+                elif stream is folders:
+                    lines = (folder_tail + chunk).split(b"\n")
+                    folder_tail = lines.pop()
+                    if lines:
+                        on_folder(os.fsdecode(lines[-1]))
                 else:
                     parts = (tail + chunk).split(b"\0")
                     tail = parts.pop()
@@ -673,6 +821,8 @@ def _run_command(state: dict, search: Search, collector: _Collector, is_cancelle
                         item = item_from_path(path)
                         if item is not None and residual.matches(item):
                             collector.add(path)
+                    if on_folder and not folders and parts:
+                        on_folder(os.path.dirname(os.fsdecode(parts[-1])))  # sin `-fprint`, al menos la carpeta de lo último encontrado
     finally:
         if streams:
             try:
@@ -681,6 +831,8 @@ def _run_command(state: dict, search: Search, collector: _Collector, is_cancelle
                 pass  # ya había terminado
         process.stdout.close()
         process.stderr.close()
+        if folders:
+            folders.close()
         process.wait()
     _report_find_errors(errors, process.returncode, collector.found)
 

@@ -146,7 +146,7 @@ First stable version. Developed for personal use. What changes in each version i
 - Progress window when copying or moving: current item, total, times, speed graph, skip, pause and unattended mode
 - Batch rename with preview: text, wildcards, regex, `[#]` numbering, case and presets
 - ZIP, TAR and variants: they open with the system program or, depending on preferences, are browsed like folders (read-only). Extraction, and creation of ZIP and, on Linux, also TAR.GZ
-- Search files by name, text, type, date, time and size, in several folders, subfolders and archives, with exclusions. It has advanced AND/OR rules, templates and history. It appears in a separate window, in one or two columns, or at the bottom of the main window, and results open in a new tab, like any other folder
+- Search files by name, text, type, date, time and size, in several folders, subfolders and archives, with exclusions, also in the folders of a connected SFTP or FTP server (without searching text inside its files). While searching, it shows which folder it is in. It has advanced AND/OR rules, templates and history. It appears in a separate window, in one or two columns, or at the bottom of the main window, and results open in a new tab, like any other folder
 - Synchronize two folders and find duplicates
 - Information when hovering over files and folders
 - Context menus include options from other installed programs: on Windows, the system ones; on Linux, those of KDE service menus. Menus can be sorted and trimmed in the preferences

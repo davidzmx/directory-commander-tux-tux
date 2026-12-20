@@ -2686,6 +2686,15 @@
     "Tamaño normal": "Reset Zoom",
     "Set ZOOM admite In, Out o Reset": "Set ZOOM accepts In, Out or Reset",
     "Con el zoom (Ctrl + rueda del ratón), agrandar también la letra": "With zoom (Ctrl + mouse wheel), also enlarge the text",
-    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Unchecked, zoom only enlarges the icons and the rows. Checked, the text grows one point per step"
+    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Unchecked, zoom only enlarges the icons and the rows. Checked, the text grows one point per step",
+    "Buscando en {folder}": "Searching in {folder}",
+    "No se pudo buscar": "The search could not be run",
+    "Detenida tras {seconds} s": "Stopped after {seconds} s",
+    "Terminada en {seconds} s": "Finished in {seconds} s",
+    "En un servidor no se busca el texto dentro de los archivos: habría que descargarlos. Ahí no se encuentra nada que lo pida": "On a server, text inside files is not searched: they would have to be downloaded. Nothing that requires it is found there",
+    "En un servidor no se mira dentro de los comprimidos": "On a server, archives are not searched inside",
+    "Un servidor no da la fecha de creación: se usa la de modificación": "A server does not provide the creation date: the modification date is used",
+    "Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces": "The connection to {server} was lost: what was found until then is shown",
+    "En las carpetas de un servidor no se usa find: el programa le pide cada carpeta y comprueba él las reglas": "In a server's folders find is not used: the program asks it for each folder and checks the rules itself"
   }
 }

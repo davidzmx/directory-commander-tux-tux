@@ -168,7 +168,7 @@ def test_while_searching_the_button_stops(window, monkeypatch):
     panel = window.find_panel
     release = []
 
-    def slow(state, is_cancelled, on_batch):
+    def slow(state, is_cancelled, on_batch, on_folder=None):
         while not is_cancelled():
             time.sleep(0.01)
         release.append(1)
@@ -177,9 +177,11 @@ def test_while_searching_the_button_stops(window, monkeypatch):
     monkeypatch.setattr(file_search, "run_search", slow)
     panel.start()
     assert panel.go.text() == "Detener" and panel.is_running
+    assert panel.status.spinner.spinning
     panel.go.click()
     assert wait_until(lambda: not panel.is_running)
     assert release and panel.go.text() == "Buscar" and "detenida" in panel.summary.text()
+    assert not panel.status.spinner.spinning and panel.status.text.startswith("Detenida tras")
 
 
 def test_bad_expression_is_explained_and_nothing_is_searched(window):
@@ -556,3 +558,70 @@ def test_the_rows_of_the_form_do_not_spread_out(window):
     below = panel.kind_filter.mapTo(panel, panel.kind_filter.rect().topLeft()).y() - panel.rule_hint.mapTo(panel, panel.rule_hint.rect().bottomLeft()).y()
     assert below < 12
     window.find_window.hide()
+
+
+# ---- en un servidor y la barra de estado ----
+
+def test_while_searching_the_status_line_shows_the_folder(window, tree, monkeypatch):
+    panel = window.find_panel
+    reached = []
+
+    def slow(state, is_cancelled, on_batch, on_folder=None):
+        on_folder(str(tree / "izq" / "sub"))
+        while not is_cancelled():
+            time.sleep(0.01)
+        reached.append(1)
+        return file_search.Found(cancelled=True)
+
+    monkeypatch.setattr(file_search, "run_search", slow)
+    panel.start()
+    assert panel.status.spinner.spinning
+    assert wait_until(lambda: panel.status.text == "Buscando en " + str(tree / "izq" / "sub"))
+    panel.go.click()
+    assert wait_until(lambda: not panel.is_running) and reached
+    assert not panel.status.spinner.spinning
+
+
+def test_a_finished_search_says_how_long_it_took(window):
+    search(window, "*mascot*")
+    status = window.find_panel.status
+    assert not status.spinner.spinning and status.text.startswith("Terminada en ") and status.text.endswith(" s")
+
+
+def test_a_long_folder_is_cut_in_the_middle(window):
+    status = window.find_panel.status
+    status.set_text("Buscando en /" + "carpeta/" * 200 + "final")
+    assert status.label.text().endswith("final") and "…" in status.label.text() and status.label.toolTip().startswith("Buscando en /carpeta")
+
+
+def test_searching_a_server_shows_its_results_and_what_it_could_not_do(window, monkeypatch):
+    from tests.test_remote_search import ROOT, TREE, FakeChannel, FakeConnection
+
+    from directory_commander_tux_tux.core import remote
+    monkeypatch.setattr(remote, "connection_for", lambda path: FakeConnection(FakeChannel(TREE)))
+    monkeypatch.setattr(listing, "_remote_entries", {})
+    panel = window.find_panel
+    panel.follow_source = False
+    panel.roots.set_values([ROOT])
+    panel.content.box.setEditText("")
+    panel.archives.setChecked(True)
+    view = search(window, "informe")
+    assert is_results(view.path)
+    assert names(view) == ["informe secreto.pdf", "informe viejo.pdf", "informe.pdf", "informe.tmp"]
+    row = next(row for row in range(view.model.rowCount()) if view.model.entry(row).name == "informe viejo.pdf")
+    assert view.model.index(row, COLUMN_INDEX["location"]).data() == ROOT + "/fotos"
+    assert "comprimidos" in panel.summary.text()
+
+
+def test_the_command_is_only_for_the_folders_of_this_computer(window, tree):
+    panel = window.find_panel
+    panel.show_command(True)
+    panel.follow_source = False
+    panel.roots.set_values(["sftp://yo@servidor:22/datos"])
+    panel._update_command()
+    assert panel.command.toPlainText().startswith("# ") and "find -H" not in panel.command.toPlainText()
+    panel.roots.set_values([str(tree / "izq"), "sftp://yo@servidor:22/datos"])
+    panel._update_command()
+    text = panel.command.toPlainText()
+    first = text.splitlines()[0]
+    assert first.startswith("find -H ") and "izq" in first and "sftp://" not in first and text.splitlines()[-1].startswith("# ")

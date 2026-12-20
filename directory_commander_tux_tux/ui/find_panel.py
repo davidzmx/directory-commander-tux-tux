@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 from PySide6.QtCore import QByteArray, QDate, QPoint, QRect, QSize, Qt, QTime, QTimer, Signal
 from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
@@ -12,6 +13,7 @@ from ..core import file_search
 from ..core.i18n import N_, tr
 from ..core.listing import COMPUTER_PATH, CONTENT_TYPES, get_results, is_results, results_path, set_results, add_results
 from .background import run_bg
+from .spinner import Spinner
 from .folder_picker import FolderPicker
 
 HISTORY_SIZE = 20
@@ -502,6 +504,44 @@ class _Rules(QWidget):
         self.changed.emit()
 
 
+
+FOLDER_REPORT_SECONDS = 0.1  # cada cuánto se dice, como mucho, en qué carpeta va: más a menudo no se llegaría a leer
+
+
+class _StatusLine(QWidget):
+    """Abajo: la animación mientras busca y la carpeta en la que está mirando, recortada por el medio si no cabe."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.spinner = Spinner()
+        self.label = QLabel()
+        self.label.setObjectName("findStatus")
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._text = ""
+        row = QHBoxLayout(self)
+        row.setContentsMargins(2, 2, 2, 0)
+        row.setSpacing(6)
+        row.addWidget(self.spinner)
+        row.addWidget(self.label, 1)
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self.label.setToolTip(text)
+        self._show()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._show()
+
+    def _show(self) -> None:
+        width = max(0, self.label.width())
+        self.label.setText(self.label.fontMetrics().elidedText(self._text, Qt.TextElideMode.ElideMiddle, width) if width else self._text)
+
+
 class FindPanel(QWidget):
     showResults = Signal(str, str)  # colección, dónde abrirla
     columnsChanged = Signal()
@@ -675,6 +715,8 @@ class FindPanel(QWidget):
         layout.setSpacing(3)
         layout.addLayout(top)
         layout.addWidget(scroll, 1)
+        self.status = _StatusLine()
+        layout.addWidget(self.status)
 
         self.show_command(sys.platform != "win32")
         self.go.clicked.connect(self._go_clicked)
@@ -811,7 +853,14 @@ class FindPanel(QWidget):
         except ValueError as exc:
             self.command.setPlainText(str(exc))
             return
-        self.command.setPlainText(file_search.describe_command(file_search.build_command(state)))
+        roots = state.get("roots", [])
+        local = [root for root in roots if not file_search.is_remote_root(root)]
+        server_note = "# " + tr("En las carpetas de un servidor no se usa find: el programa le pide cada carpeta y comprueba él las reglas")
+        if roots and not local:
+            self.command.setPlainText(server_note)
+            return
+        text = file_search.describe_command(file_search.build_command({**state, "roots": local}))
+        self.command.setPlainText(text + "\n" + server_note if len(local) < len(roots) else text)
 
     def _refresh_histories(self) -> None:
         history = self.config.get("find_history") or {}
@@ -854,7 +903,7 @@ class FindPanel(QWidget):
         menu.addAction(tr("Añadir la carpeta del panel activo"), lambda: self.roots.add_value(self._last_folder))
         destination = self._get_dest()
         add_dest = menu.addAction(tr("Añadir la carpeta del panel de destino"), lambda: self.roots.add_value(destination))
-        add_dest.setEnabled(bool(destination) and os.path.isdir(destination))
+        add_dest.setEnabled(bool(destination) and (os.path.isdir(destination) or file_search.is_remote_root(destination)))
         menu.addAction(tr("Añadir otra carpeta…"), self._add_root)
         menu.addAction(tr("Añadir todas las unidades"), self._add_drives)
         menu.addSeparator()
@@ -978,18 +1027,37 @@ class FindPanel(QWidget):
         self.summary.setText(tr("Buscando…"))
         self.go.setText(tr("Detener"))
         self._stopped = False
+        self._started = time.monotonic()
+        self.status.spinner.start()
+        self.status.set_text(tr("Buscando en {folder}", folder=state["roots"][0]))
         self.showResults.emit(collection, state["target"])
 
         def work(sink):
-            return file_search.run_search(state, lambda: sink.is_cancelled, lambda batch: sink.report(0, 0, list(batch)))
+            last = [0.0]
+
+            def folder_reached(folder: str) -> None:
+                now = time.monotonic()
+                if now - last[0] >= FOLDER_REPORT_SECONDS:
+                    last[0] = now
+                    sink.report(0, 0, ("folder", folder))
+
+            return file_search.run_search(state, lambda: sink.is_cancelled, lambda batch: sink.report(0, 0, ("found", list(batch))), folder_reached)
 
         self._collection, self._state = collection, state
-        self._call = run_bg(work, self._finished, self._failed, self._add_batch)
+        self._call = run_bg(work, self._finished, self._failed, self._progress)
 
-    def _add_batch(self, value) -> None:
-        _done, _total, batch = value
-        add_results(self._collection, batch)
+    def _progress(self, value) -> None:
+        _done, _total, (kind, payload) = value
+        if kind == "folder":
+            if self._call is not None:  # lo que llegue tarde, de una búsqueda ya terminada, no se enseña
+                self.status.set_text(tr("Buscando en {folder}", folder=payload))
+            return
+        add_results(self._collection, payload)
         self.resultsChanged.emit(self._collection)
+
+    def _stop_animation(self, text: str) -> None:
+        self.status.spinner.stop()
+        self.status.set_text(text)
 
     def _finished(self, found: file_search.Found) -> None:
         known = set(get_results(self._collection))
@@ -999,13 +1067,20 @@ class FindPanel(QWidget):
         text = tr("{count} resultados{value}", count=len(found.paths), value=tr(" (detenida)") if self._stopped or found.cancelled else "")
         if found.denied and not self._state["quiet"]:
             text += " · " + tr("Sin permiso para mirar en {count} carpetas: {first}", count=len(found.denied), first=found.denied[0])
+        for note in found.notes:
+            text += " · ⚠ " + note
         self.summary.setText(text)
+        self.summary.setToolTip("\n".join(found.notes))
+        seconds = time.monotonic() - self._started
+        self._stop_animation(tr("Detenida tras {seconds} s", seconds=f"{seconds:.1f}") if self._stopped or found.cancelled
+                             else tr("Terminada en {seconds} s", seconds=f"{seconds:.1f}"))
         self.searchFinished.emit(self._collection)
 
     def _failed(self, exc: BaseException) -> None:
         self._call = None
         self.go.setText(tr("Buscar"))
         self.summary.setText(f"⚠ {exc}")
+        self._stop_animation(tr("No se pudo buscar"))
 
     @property
     def is_running(self) -> bool:

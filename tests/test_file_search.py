@@ -562,3 +562,35 @@ def test_the_macos_find_expression_skips_pipes_and_follows_links(tmp_path, monke
     os.mkfifo(tmp_path / "tubo")
     done = subprocess.run(["find", str(tmp_path), *tests, "-print"], capture_output=True, timeout=10, text=True)
     assert sorted(os.path.basename(line) for line in done.stdout.split()) == ["a.txt", "enlace.txt"]
+
+
+@pytest.mark.parametrize("with_find", [True, False])
+def test_it_tells_which_folder_it_is_looking_at(tree, monkeypatch, with_find):
+    if with_find and not (file_search.uses_command() and file_search.find_reports_folders()):
+        pytest.skip("sin el find de GNU")
+    if not with_find:
+        monkeypatch.setattr(file_search, "uses_command", lambda: False)
+    folders = []
+    found = run_search(spec(tree, name={"text": "hondo"}), on_folder=folders.append)
+    assert names_of(found) == ["hondo.txt"]
+    # De lo que llega junto solo se dice lo último: con un `find` rápido, quizá no todas.
+    assert folders[0] == str(tree) and len(folders) > 1 and all(os.path.isdir(folder) and folder.startswith(str(tree)) for folder in folders)
+    if not with_find:
+        assert str(tree / "sub" / "dentro") in folders
+
+
+def test_the_shown_command_does_not_carry_the_folder_reports(tree):
+    state = spec(tree, name={"text": "x"})
+    assert "-fprint" not in build_command(state).argv
+    reported = " ".join(build_command(state, "/dev/fd/9").argv)
+    assert "( -type d -fprint /dev/fd/9 -false ) -o" in reported and reported.endswith("-print0")
+    assert "-fprint" not in build_command({**state, "subfolders": False}, "/dev/fd/9").argv  # sin subcarpetas no hay por dónde ir
+
+
+def test_without_fprint_the_folder_of_each_result_is_reported(tree, monkeypatch):
+    if not file_search.uses_command():
+        pytest.skip("sin find")
+    monkeypatch.setattr(file_search, "find_reports_folders", lambda: False)  # como el de macOS
+    folders = []
+    run_search(spec(tree, name={"text": "hondo"}), on_folder=folders.append)
+    assert folders == [str(tree), str(tree / "sub" / "dentro")]

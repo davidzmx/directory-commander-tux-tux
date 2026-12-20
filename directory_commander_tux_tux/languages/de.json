@@ -2687,6 +2687,15 @@
     "Tamaño normal": "Normale Größe",
     "Set ZOOM admite In, Out o Reset": "Set ZOOM akzeptiert In, Out oder Reset",
     "Con el zoom (Ctrl + rueda del ratón), agrandar también la letra": "Beim Zoomen (Strg + Mausrad) auch die Schrift vergrößern",
-    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Wenn nicht ausgewählt, vergrößert der Zoom nur Symbole und Zeilen. Wenn ausgewählt, wächst die Schrift um einen Punkt pro Schritt"
+    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Wenn nicht ausgewählt, vergrößert der Zoom nur Symbole und Zeilen. Wenn ausgewählt, wächst die Schrift um einen Punkt pro Schritt",
+    "Buscando en {folder}": "Suche in {folder}",
+    "No se pudo buscar": "Die Suche konnte nicht ausgeführt werden",
+    "Detenida tras {seconds} s": "Nach {seconds} s angehalten",
+    "Terminada en {seconds} s": "Fertig in {seconds} s",
+    "En un servidor no se busca el texto dentro de los archivos: habría que descargarlos. Ahí no se encuentra nada que lo pida": "Auf einem Server wird nicht nach Text in Dateien gesucht: Sie müssten heruntergeladen werden. Dort wird nichts gefunden, was das erfordert",
+    "En un servidor no se mira dentro de los comprimidos": "Auf einem Server wird nicht in Archive geschaut",
+    "Un servidor no da la fecha de creación: se usa la de modificación": "Ein Server liefert kein Erstellungsdatum: Das Änderungsdatum wird verwendet",
+    "Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces": "Die Verbindung zu {server} wurde unterbrochen: Das bis dahin Gefundene wird angezeigt",
+    "En las carpetas de un servidor no se usa find: el programa le pide cada carpeta y comprueba él las reglas": "In den Ordnern eines Servers wird find nicht verwendet: Das Programm fragt jeden Ordner ab und prüft die Regeln selbst"
   }
 }

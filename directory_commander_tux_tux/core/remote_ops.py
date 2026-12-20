@@ -10,7 +10,7 @@ import posixpath
 import stat
 from dataclasses import dataclass
 
-from . import fsops, remote
+from . import fsops, listing, remote
 from .fsops import Action, Cancelled, Collision, OpResult, ProgressSink, TransferState, MTIME_TOLERANCE, PART_SUFFIX, CHUNK
 from .i18n import tr
 
@@ -415,10 +415,13 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False, policy: Coll
         state.total_bytes, state.total_items, state.ready = sum(size for size, _ in sizes), sum(count for _, count in sizes), True
         for src, side in groups:
             job = _Copy(side, target, move, policy, sink, state.total_bytes, result, ask)
+            before = (len(result.errors), result.skipped)
             try:
                 job.run(src, dest_dir, new_name)
             except OSError as exc:
                 result.errors.append((src, str(exc)))
+            if move and remote.is_remote(src) and (len(result.errors), result.skipped) == before:
+                listing.forget_remote_entries([src])  # ya no está ahí: deja de estar en los resultados de una búsqueda
             policy = job.policy  # lo elegido «para todos» vale también para los siguientes
     except Cancelled:
         result.cancelled = True
@@ -444,6 +447,7 @@ def delete_paths(paths: list[str], sink: ProgressSink | None = None) -> OpResult
             try:
                 side = sides.get(remote.server_of(path)) or sides.setdefault(remote.server_of(path), _RemoteSide(path))
                 side.remove(path)
+                listing.forget_remote_entries([path])
                 result.done += 1
             except OSError as exc:
                 result.errors.append((path, str(exc)))
@@ -486,6 +490,7 @@ def rename_one(path: str, new_name: str) -> str:
         sftp.rename(remote.inner_of(path), remote.inner_of(target))
 
     remote.connection_for(path).run(rename)
+    listing.forget_remote_entries([path])
     return target
 
 

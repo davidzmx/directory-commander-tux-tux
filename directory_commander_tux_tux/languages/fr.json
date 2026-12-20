@@ -2687,6 +2687,15 @@
     "Tamaño normal": "Taille normale",
     "Set ZOOM admite In, Out o Reset": "Set ZOOM accepte In, Out ou Reset",
     "Con el zoom (Ctrl + rueda del ratón), agrandar también la letra": "Avec le zoom (Ctrl + molette de la souris), agrandir aussi le texte",
-    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Décoché, le zoom n’agrandit que les icônes et les rangées. Coché, le texte grandit d’un point à chaque pas"
+    "Sin marcar, el zoom solo agranda los iconos y las filas. Marcado, la letra crece un punto por cada paso": "Décoché, le zoom n’agrandit que les icônes et les rangées. Coché, le texte grandit d’un point à chaque pas",
+    "Buscando en {folder}": "Recherche dans {folder}",
+    "No se pudo buscar": "La recherche n'a pas pu être lancée",
+    "Detenida tras {seconds} s": "Arrêtée après {seconds} s",
+    "Terminada en {seconds} s": "Terminée en {seconds} s",
+    "En un servidor no se busca el texto dentro de los archivos: habría que descargarlos. Ahí no se encuentra nada que lo pida": "Sur un serveur, le texte à l'intérieur des fichiers n'est pas recherché : il faudrait les télécharger. Rien de ce qui l'exige n'y est trouvé",
+    "En un servidor no se mira dentro de los comprimidos": "Sur un serveur, l'intérieur des archives n'est pas examiné",
+    "Un servidor no da la fecha de creación: se usa la de modificación": "Un serveur ne fournit pas la date de création : la date de modification est utilisée",
+    "Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces": "La connexion avec {server} a été coupée : ce qui a été trouvé jusque-là est affiché",
+    "En las carpetas de un servidor no se usa find: el programa le pide cada carpeta y comprueba él las reglas": "Dans les dossiers d'un serveur, find n'est pas utilisé : le programme lui demande chaque dossier et vérifie lui-même les règles"
   }
 }

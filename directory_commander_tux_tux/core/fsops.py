@@ -874,7 +874,16 @@ def delete_paths(paths: list[str], permanent: bool = False, trash=None, sink: Pr
         if not permanent:
             raise OSError(tr("En un servidor no hay papelera: solo se puede eliminar definitivamente"))
         from . import remote_ops
-        return remote_ops.delete_paths(paths, sink)
+        servers = [path for path in paths if remote.is_remote(path)]
+        result = remote_ops.delete_paths(servers, sink)
+        here = [path for path in paths if not remote.is_remote(path)]  # unos resultados de búsqueda pueden mezclar los dos
+        if here and not result.cancelled:
+            local = delete_paths(here, permanent, trash, sink, ask_protected)
+            result.done += local.done
+            result.skipped += local.skipped
+            result.errors += local.errors
+            result.cancelled = local.cancelled
+        return result
     sink = sink or ProgressSink()
     result = OpResult()
     protected = ProtectedFiles(ask_protected)
