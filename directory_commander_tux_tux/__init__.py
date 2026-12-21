@@ -24,14 +24,15 @@ def _qt_media_dlls():
     import os
     import sys
 
-    if sys.platform != "win32" or getattr(sys, "frozen", False):
+    add_dll_directory = getattr(os, "add_dll_directory", None)  # solo existe en Windows (las pruebas fingen a veces que lo es)
+    if sys.platform != "win32" or getattr(sys, "frozen", False) or add_dll_directory is None:
         return None
     from importlib.util import find_spec
 
     spec = find_spec("PySide6")
     folders = list(spec.submodule_search_locations or []) if spec else []
     try:
-        return os.add_dll_directory(folders[0]) if folders and os.path.isdir(folders[0]) else None
+        return add_dll_directory(folders[0]) if folders and os.path.isdir(folders[0]) else None
     except OSError:
         return None
 
