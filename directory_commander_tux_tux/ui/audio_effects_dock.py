@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDockWidget, QDoub
 from ..core.audio_effects import LOUDNESS_TARGETS, MAX_GAIN_DB, MAX_TEMPO, MIN_TEMPO, Effects
 from ..core.i18n import tr
 from .icons import themed
-from .media_player import ClickSlider, format_position
+from .media_player import ClickSlider, format_position, stop_player
 
 MAX_FADE_S = 60.0
 MAX_PAD_S = 60.0
@@ -208,7 +208,7 @@ class PreviewPlayer(QDialog):
         # ventana, y el archivo se borra en cuanto se pueda.
         player, self.player = self.player, None
         if player is not None:
-            player.stop()
+            stop_player(player)
             player.setSource(QUrl())
             player.setParent(None)
             del player  # sin padre, Python es su dueño: se destruye aquí mismo

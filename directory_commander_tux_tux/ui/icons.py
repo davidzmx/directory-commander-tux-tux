@@ -157,6 +157,7 @@ _SHAPES = {
     "mediarepeat": '<path d="M17 3l4 4-4 4"/><path d="M3 11V9a2 2 0 0 1 2-2h16"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a2 2 0 0 1-2 2H3"/>',
     "mediaplay": '<path d="M7 4l13 8-13 8z" fill="{c}"/>',
     "mediapause": '<path d="M7 4h3v16H7zM14 4h3v16h-3z" fill="{c}"/>',
+    "mediaboost": '<path d="M3 9v6h4l5 4V5L7 9z" fill="{c}"/><path d="M15.500 12h6M18.500 9v6"/>',
     "mediavolume": '<path d="M3 9v6h4l5 4V5L7 9z" fill="{c}"/><path d="M16 9a4 4 0 0 1 0 6M18.500 6a8 8 0 0 1 0 12"/>',
     "mediamuted": '<path d="M3 9v6h4l5 4V5L7 9z" fill="{c}"/><path d="M16 9l5 6M21 9l-5 6"/>',
     "toolbarmore": '<path d="M5 5l7 7-7 7M12 5l7 7-7 7" stroke="{a}" stroke-width="2.600"/>',

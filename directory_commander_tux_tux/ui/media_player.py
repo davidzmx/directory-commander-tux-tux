@@ -5,18 +5,21 @@ Se importa al abrir el primer archivo multimedia, porque iniciar Qt Multimedia l
 from __future__ import annotations
 
 import math
+import weakref
 
-from PySide6.QtCore import QPointF, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QActionGroup, QColor, QPainter, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtCore import QMetaObject, QPointF, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QActionGroup, QColor, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QtVideo, QVideoFrame
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (QGraphicsOpacityEffect, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider,
                                QStackedWidget, QStyle, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import bar_buttons, segments as marks
+from ..core.config import VOLUME_BOOST_MAX
 from ..core.segments import Segment
 from ..core.media_info import VIDEO_EXTENSIONS, read_media_info
 from . import theme
+from .audio_boost import AudioBoost
 from .icons import themed
 from ..core.i18n import tr
 
@@ -36,6 +39,13 @@ def format_position(milliseconds: int) -> str:
     hours, rest = divmod(seconds, 3600)
     minutes, seconds = divmod(rest, 60)
     return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes:02}:{seconds:02}"
+
+
+def stop_player(player: QMediaPlayer) -> None:
+    """Para el reproductor sin tener el GIL. Con el motor FFmpeg, `stop` destruye el audio en su propio hilo, y ese hilo pide el GIL
+    mientras tiene un cerrojo de Qt que `stop` también necesita: si el GIL sigue tomado, los dos se esperan para siempre. PySide no
+    suelta el GIL en `QMediaPlayer.stop`, pero sí en `invokeMethod`."""
+    QMetaObject.invokeMethod(player, "stop", Qt.ConnectionType.DirectConnection)
 
 
 def frame_index_at(time_us: float, first_frame_us: int, interval_us: float) -> int:
@@ -204,8 +214,58 @@ class SeekSlider(ClickSlider):
             painter.drawText(inner, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, remaining)
 
 
+NORMAL_VOLUME = 100
+BOOST_MAX_DEFAULT = 200  # por encima de 100 el audio pasa por AudioBoost: ganancia con limitador
+VOLUME_WIDTH = 46  # hasta 200; por encima, el control se alarga para que lo normal no quede en unos pocos píxeles
+
+
+_players: "weakref.WeakSet[MediaPlayer]" = weakref.WeakSet()  # los abiertos: el botón del refuerzo cambia todos a la vez
+
+
+def volume_limit(config, allowed: bool | None = None) -> int:
+    """El máximo del control: 100 si no se permite pasar de ahí (lo de serie) o el elegido en Preferencias.
+    Con `allowed`, como si la opción estuviera así."""
+    if not (config.get("viewer_volume_boost") is True if allowed is None else allowed):
+        return NORMAL_VOLUME
+    try:
+        top = int(config.get("viewer_volume_max", BOOST_MAX_DEFAULT))
+    except (TypeError, ValueError):
+        top = BOOST_MAX_DEFAULT
+    return max(VOLUME_BOOST_MAX[0], min(VOLUME_BOOST_MAX[1], top))
+
+
+def volume_gain(value: int) -> float:
+    """El oído no percibe el volumen de forma lineal: con la curva, el centro del control suena a medio volumen.
+    Por encima de 100 sigue la misma curva: 150 es ×2,25 y 200, ×4."""
+    return (max(0, value) / NORMAL_VOLUME) ** 2
+
+
 class VolumeSlider(ClickSlider):
-    """Volumen en forma de cuña, que crece hacia la derecha."""
+    """Volumen en forma de cuña, que crece hacia la derecha, con el porcentaje escrito encima. Lo que pasa de 100 va en un
+    degradado de verde a rojo, tras una marca; hay otra cada 100 (200, 300). Un clic en una marca deja el volumen en ella."""
+
+    MARK_GRAB = 3  # a cuántos píxeles de una marca el clic cuenta como suyo
+    BOOST_COLORS = ("#4caf50", "#e6c229", "#d62f2f")  # el degradado de lo que pasa de 100, como en los reproductores conocidos
+
+    def _x_of(self, value: int) -> float:
+        span = max(1, self.maximum() - self.minimum())
+        return (self.width() - 1.0) * (value - self.minimum()) / span
+
+    def marks(self) -> list[int]:
+        return list(range(NORMAL_VOLUME, self.maximum(), NORMAL_VOLUME)) if self.maximum() > NORMAL_VOLUME else []
+
+    def mark_x(self) -> float | None:
+        return self._x_of(NORMAL_VOLUME) if self.marks() else None
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            x = event.position().x()
+            near = [mark for mark in self.marks() if abs(x - self._x_of(mark)) <= self.MARK_GRAB]
+            if near:
+                self.setSliderDown(True)  # arrastrando desde ahí, sigue como siempre
+                self.setValue(min(near, key=lambda mark: abs(x - self._x_of(mark))))
+                return
+        super().mousePressEvent(event)
 
     def paintEvent(self, _event) -> None:
         colors = theme.current()
@@ -216,10 +276,27 @@ class VolumeSlider(ClickSlider):
         wedge = QPolygonF([QPointF(0, height), QPointF(width, height), QPointF(width, 1)])
         painter.setBrush(QColor(colors.border))
         painter.drawPolygon(wedge)
-        share = (self.value() - self.minimum()) / max(1, self.maximum() - self.minimum())
-        painter.setClipRect(QRect(0, 0, round(width * share), self.height()))
+        level, normal = self._x_of(self.value()), min(width, self._x_of(NORMAL_VOLUME))
+        painter.setClipRect(QRectF(0, 0, min(level, normal), self.height()))
         painter.setBrush(QColor(colors.accent))
         painter.drawPolygon(wedge)
+        if level > normal:
+            gradient = QLinearGradient(normal, 0, width, 0)
+            for stop, color in zip((0.0, 0.5, 1.0), self.BOOST_COLORS):
+                gradient.setColorAt(stop, QColor(color))
+            painter.setClipRect(QRectF(normal, 0, level - normal + 0.5, self.height()))
+            painter.setBrush(gradient)
+            painter.drawPolygon(wedge)
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor(colors.text), 1))
+        for mark in self.marks():
+            x = round(self._x_of(mark))
+            painter.drawLine(x, 0, x, self.height())
+        font = painter.font()
+        font.setPixelSize(max(8, round(self.height() * 0.42)))
+        painter.setFont(font)
+        painter.drawText(QRectF(1, 0, width * 0.75, self.height() * 0.55), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                         f"{self.value()}%")
 
 
 class SmoothVideoItem(QGraphicsVideoItem):
@@ -400,6 +477,9 @@ class MediaPlayer(QWidget):
         self.audio = QAudioOutput(self)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self.audio)
+        self.boost = AudioBoost(self.player, self.audio, self)
+        self._boost_unavailable = False  # el motor de vídeo no entrega el audio decodificado: no se pasa de 100
+        self.boost.unsupported.connect(self._boost_not_supported)
         self.video = TransformableVideoWidget()
         self.player.setVideoOutput(self.video.video_item)
 
@@ -479,9 +559,12 @@ class MediaPlayer(QWidget):
             self.auto_button.setFixedSize(38, 22)
         self.mute_button = self._button(tr("Silenciar"), self._set_muted)
         self.mute_button.setCheckable(True)
+        self.boost_button = self._button(tr("Volumen por encima del 100 %"), self._set_boost_allowed)
+        self.boost_button.setCheckable(True)
+        _players.add(self)
         self.volume = VolumeSlider(Qt.Orientation.Horizontal)
-        self.volume.setRange(0, 100)
-        self.volume.setFixedSize(46, 22)
+        self.volume.setRange(0, NORMAL_VOLUME)
+        self.volume.setFixedSize(VOLUME_WIDTH, 22)
         self.volume.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.volume.setToolTip(tr("Volumen"))
         self.volume.valueChanged.connect(self._set_volume)
@@ -584,7 +667,7 @@ class MediaPlayer(QWidget):
 
     def _unload(self) -> None:
         self._finish_steps()
-        self.player.stop()
+        stop_player(self.player)
         self.player.setSource(QUrl())
         self.drop_frame_cover()
         self.video.video_item.forget_frame()  # cerrado: no hay último fotograma que mantener
@@ -638,7 +721,7 @@ class MediaPlayer(QWidget):
     def stop(self) -> None:
         self._resume_at = 0
         if self.has_source:
-            self.player.stop()
+            stop_player(self.player)
 
     def toggle_play(self) -> None:
         if not self.has_source:
@@ -712,7 +795,8 @@ class MediaPlayer(QWidget):
         self._apply_repeat()
         self.mute_button.setChecked(bool(self.config.get("viewer_muted", False)))
         self.audio.setMuted(self.mute_button.isChecked())
-        self.volume.setValue(max(0, min(100, int(self.config.get("viewer_volume", 80)))))
+        self._apply_volume_range()
+        self.volume.setValue(max(0, min(self.volume.maximum(), int(self.config.get("viewer_volume", 80)))))
         self._apply_volume()
         self.apply_icons()
 
@@ -737,15 +821,63 @@ class MediaPlayer(QWidget):
     def _set_muted(self, checked: bool) -> None:
         self.config["viewer_muted"] = checked
         self.audio.setMuted(checked)
+        self.boost.set_muted(checked)
         self.apply_icons()
 
     def _set_volume(self, value: int) -> None:
         self.config["viewer_volume"] = value
         self._apply_volume()
 
+    def _set_boost_allowed(self, checked: bool) -> None:
+        """El botón junto al de silencio: lo mismo que la opción de Preferencias, para todos los reproductores abiertos."""
+        self.config["viewer_volume_boost"] = checked
+        for player in list(_players):
+            if player.config is not self.config:
+                continue
+            try:
+                player._apply_volume_range()
+                player._apply_volume()
+            except RuntimeError:  # la ventana ya se cerró y Qt la destruyó
+                _players.discard(player)
+
+    def _apply_volume_range(self) -> None:
+        """Lo elegido en Preferencias: sin permitir pasar del 100, el control acaba ahí, como antes."""
+        top = volume_limit(self.config)
+        allowed = self.config.get("viewer_volume_boost") is True
+        self.boost_button.setChecked(allowed)
+        top_allowed = volume_limit(self.config, allowed=True)
+        self.boost_button.setToolTip(tr("Volumen por encima del 100 %: desactivado") if not allowed else
+                                     tr("Volumen por encima del 100 %: hasta el {percent} %", percent=top_allowed))
+        self.volume.setFixedWidth(VOLUME_WIDTH + max(0, round((top - BOOST_MAX_DEFAULT) * 0.12)))
+        self.volume.setMaximum(top)  # si el volumen pasaba del nuevo máximo, baja a él y se guarda
+        self.volume.update()
+
     def _apply_volume(self) -> None:
-        # El oído no percibe el volumen de forma lineal: con la curva, el centro del control suena a medio volumen.
-        self.audio.setVolume((self.volume.value() / 100) ** 2)
+        """Hasta 100, el volumen de Qt. Por encima, si se puede, el audio pasa por la ganancia con limitador."""
+        if not hasattr(self, "volume"):
+            return  # aún se está montando: se aplica al cargar los ajustes
+        value = self.volume.value()
+        gain = volume_gain(value)
+        boosted = value > NORMAL_VOLUME and self._playback_rate == 1.0 and not self._boost_unavailable
+        if boosted:
+            self.boost.set_gain(gain)
+            self.boost.set_muted(self.audio.isMuted())
+            self.boost.activate()
+            self.audio.setVolume(0.0)  # sigue conectada, callada: lo que se oye sale por el refuerzo
+        else:
+            self.boost.deactivate()
+            self.audio.setVolume(min(1.0, gain))
+        tip = tr("Volumen: {percent} %", percent=value)
+        if self.volume.maximum() > NORMAL_VOLUME:
+            tip += "\n" + tr("Un clic en la marca vuelve al 100 %")
+        if value > NORMAL_VOLUME and not boosted:
+            tip += "\n" + (tr("Este sistema no deja pasar del 100 %: el motor de vídeo no entrega el audio") if self._boost_unavailable
+                           else tr("Por encima del 100 %, solo a velocidad normal"))
+        self.volume.setToolTip(tip)
+
+    def _boost_not_supported(self) -> None:
+        self._boost_unavailable = True
+        self._apply_volume()
 
     def apply_icons(self) -> None:
         playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
@@ -758,6 +890,7 @@ class MediaPlayer(QWidget):
             self.back_button.setIcon(themed("framestepback"))
             self.forward_button.setIcon(themed("framestepforward"))
         self.mute_button.setIcon(themed("mediamuted" if self.audio.isMuted() else "mediavolume"))
+        self.boost_button.setIcon(themed("mediaboost"))
 
     @property
     def playback_rate(self) -> float:
@@ -766,6 +899,7 @@ class MediaPlayer(QWidget):
     def set_playback_rate(self, rate: float) -> None:
         self._playback_rate = rate
         self.player.setPlaybackRate(rate)
+        self._apply_volume()  # por encima de 100 solo a velocidad normal
         if hasattr(self, "speed_button") and self.speed_button is not None:
             self.speed_button.setText(f"{rate:g}x")
             self.speed_button.setMenu(self.create_speed_menu(self.speed_button))
@@ -851,7 +985,8 @@ class MediaPlayer(QWidget):
         used = SEEK_MIN_WIDTH
         for key, widget in (("play", self.play_button), ("stop", self.stop_button), ("frame_back", self.back_button),
                             ("frame_forward", self.forward_button), ("speed", self.speed_button), ("repeat", self.repeat_button),
-                            ("mute", self.mute_button), ("auto", self.auto_button), ("volume", self.volume), ("pin", self.pin_button)):
+                            ("mute", self.mute_button), ("auto", self.auto_button), ("volume", self.volume), ("boost", self.boost_button),
+                            ("pin", self.pin_button)):
             if widget is None:
                 continue
             if key in removed or (key == "pin" and not self.pin_allowed):
@@ -889,7 +1024,7 @@ class MediaPlayer(QWidget):
         """Coloca los controles en el orden elegido. La barra de progreso se lleva el espacio que sobre."""
         widgets = {"play": self.play_button, "stop": self.stop_button, "repeat": self.repeat_button, "speed": self.speed_button,
                    "frame_back": self.back_button, "frame_forward": self.forward_button, "auto": self.auto_button,
-                   "mute": self.mute_button, "volume": self.volume, "pin": self.pin_button}
+                   "mute": self.mute_button, "boost": self.boost_button, "volume": self.volume, "pin": self.pin_button}
         layout = self.controls.layout()
         while layout.count():
             layout.takeAt(0)
@@ -900,6 +1035,8 @@ class MediaPlayer(QWidget):
                 layout.addWidget(widgets[key])
 
     def apply_bar_buttons(self) -> None:
+        self._apply_volume_range()
+        self._apply_volume()
         self._arrange_controls()
         self._fit_controls()
 

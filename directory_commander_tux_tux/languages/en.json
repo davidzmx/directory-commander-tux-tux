@@ -2701,6 +2701,17 @@
     "Para buscar el texto se leyeron {count} archivos de {server} ({size})": "To search for the text, {count} files were read from {server} ({size})",
     "{count} archivos de {server} de más de {size} no se leyeron": "{count} files on {server} larger than {size} were not read",
     "En {server} no se busca el texto dentro de los archivos: habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "On {server} the text inside files is not searched: they would have to be downloaded. Tick “Read the server's files” to do it (up to {size} each)",
-    "Un servidor FTP no ejecuta órdenes": "An FTP server doesn't run commands"
+    "Un servidor FTP no ejecuta órdenes": "An FTP server doesn't run commands",
+    "Volumen: {percent} %": "Volume: {percent} %",
+    "Este sistema no deja pasar del 100 %: el motor de vídeo no entrega el audio": "This system can't go past 100 %: the video engine doesn't hand over the audio",
+    "Por encima del 100 %, solo a velocidad normal": "Above 100 %, only at normal speed",
+    "Un clic en la marca vuelve al 100 %": "Click the mark to go back to 100 %",
+    "Permitir subir el volumen del reproductor por encima del 100 %": "Allow the player volume to go above 100 %",
+    "Para vídeos y audios que suenan bajos. Lo que pasa del 100 % se ve en rojo en el control de volumen, y un limitador evita que el sonido se sature. Desactivado, el volumen llega hasta el 100 %, como siempre": "For videos and audio that sound quiet. Anything above 100 % shows in red on the volume control, and a limiter keeps the sound from clipping. When off, the volume goes up to 100 %, as always",
+    "Máximo:": "Maximum:",
+    "Cuanto más alto, más fuerte se oye lo que suena bajo, y más se comprimen los momentos fuertes": "The higher it is, the louder quiet sounds become, and the more the loud moments are compressed",
+    "Volumen por encima del 100 %": "Volume above 100 %",
+    "Volumen por encima del 100 %: desactivado": "Volume above 100 %: off",
+    "Volumen por encima del 100 %: hasta el {percent} %": "Volume above 100 %: up to {percent} %"
   }
 }

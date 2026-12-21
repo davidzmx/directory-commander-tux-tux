@@ -8,7 +8,7 @@ import sys
 from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 from PySide6.QtWidgets import QApplication
 
-from . import APP_ID, APP_NAME, __version__
+from . import APP_ID, APP_NAME, __version__, use_ffmpeg_media_backend
 from .core import default_manager, i18n
 from .core.config import Config, is_portable
 from .core.i18n import tr
@@ -49,6 +49,7 @@ def _apply_installer_choices(config: Config, args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     restore_library_path()
+    use_ffmpeg_media_backend()
     config = Config()
     _choose_language(config)  # antes de importar la interfaz, que calcula algunos textos al importarse
     parser = argparse.ArgumentParser(prog=APP_ID, description=tr("{APP_NAME}: gestor de archivos de doble panel", APP_NAME=APP_NAME))

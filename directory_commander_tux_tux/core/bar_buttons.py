@@ -52,11 +52,12 @@ _FIXED_BARS: dict[str, tuple[str, list[tuple[str, str]]]] = {
     VIDEO_CONTROLS: (tr("Ventana de vídeo: controles"), [("play", tr("Reproducir o pausar")), ("stop", tr("Detener")), ("repeat", tr("Repetir")),
                                                          ("speed", tr("Velocidad de reproducción")),
                                                          ("frame_back", tr("Fotograma anterior")), ("frame_forward", tr("Fotograma siguiente")), (SEEK, tr("Barra de progreso")),
-                                                         ("mute", tr("Silenciar")), ("volume", tr("Volumen")),
+                                                         ("mute", tr("Silenciar")), ("boost", tr("Volumen por encima del 100 %")), ("volume", tr("Volumen")),
                                                          ("pin", tr("Fijar los controles en pantalla completa"))]),
     PLAYER_CONTROLS: (tr("Visor lateral: controles de vídeo y audio"), [("play", tr("Reproducir o pausar")), ("stop", tr("Detener")), ("repeat", tr("Repetir")),
                                                                         ("speed", tr("Velocidad de reproducción")), (SEEK, tr("Barra de progreso")),
-                                                                        ("auto", "Auto"), ("mute", tr("Silenciar")), ("volume", tr("Volumen"))]),
+                                                                        ("auto", "Auto"), ("mute", tr("Silenciar")),
+                                                                        ("boost", tr("Volumen por encima del 100 %")), ("volume", tr("Volumen"))]),
 }
 
 

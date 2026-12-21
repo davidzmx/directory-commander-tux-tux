@@ -212,6 +212,7 @@ STYLE_RENAMES = {"Vertical Dual": "Vertical doble panel", "Horizontal Dual": "Ho
 OLD_METADATA_STYLE = "Metadatos"
 
 THUMB_SIZES = (64, 96, 128, 160, 192, 256)
+VOLUME_BOOST_MAX = (110, 400)  # el máximo del volumen que se puede elegir: a 400 la ganancia es ×16
 HOVER_ANIMATION_MB = (8, 1024)  # mínimo y máximo de la memoria de cada animación de la vista previa
 HOVER_ANIMATIONS_KEPT = (0, 20)  # 0: no se recuerda ninguna
 VIDEO_THUMBNAILS = ("four", "one", "off")
@@ -297,6 +298,8 @@ DEFAULTS: dict = {
     "bar_order": {},
     "viewer_muted": False,
     "viewer_volume": 80,
+    "viewer_volume_boost": False,  # pasar del 100 %: con ganancia y limitador, ver ui/audio_boost.py
+    "viewer_volume_max": 200,
     "viewer_above_metadata": True,
     "viewer_button_text": True,
     "viewer_window_mode": "remember",

@@ -2,6 +2,11 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+if os.environ.get("DCTT_TEST_FFMPEG") == "1":  # para probar con el motor de vídeo del programa empaquetado
+    import directory_commander_tux_tux
+
+    directory_commander_tux_tux.use_ffmpeg_media_backend()
+
 import pytest  # noqa: E402 - la plataforma de Qt debe fijarse antes de cargarlo
 
 from directory_commander_tux_tux.core import i18n  # noqa: E402

@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import bar_buttons, fsops, i18n, pane_colors, platform_utils, shells, styles
-from ..core.config import GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, TORRENT_MARK_KINDS, clamp_setting, config_dir
+from ..core.config import (GENERATION_MARK_KINDS, HOVER_ANIMATION_MB, HOVER_ANIMATIONS_KEPT, THUMB_SIZES, TORRENT_MARK_KINDS, VOLUME_BOOST_MAX,
+                           clamp_setting, config_dir)
 from ..core.exiftool import find_exiftool
 from ..core.media_info import find_tool
 from ..core.i18n import tr
@@ -379,6 +380,23 @@ class PreferencesDialog(QDialog):
         viewer_size_row.addStretch(1)
         self.viewer_button_text = QCheckBox(tr("Mostrar texto en los botones de la barra del visor"))
         self.viewer_button_text.setChecked(bool(config.get("viewer_button_text", True)))
+        self.volume_boost = QCheckBox(tr("Permitir subir el volumen del reproductor por encima del 100 %"))
+        self.volume_boost.setToolTip(tr("Para vídeos y audios que suenan bajos. Lo que pasa del 100 % se ve en rojo en el control de volumen, "
+                                        "y un limitador evita que el sonido se sature. Desactivado, el volumen llega hasta el 100 %, como siempre"))
+        self.volume_boost.setChecked(config.get("viewer_volume_boost") is True)
+        self.volume_max = QSpinBox()
+        self.volume_max.setRange(*VOLUME_BOOST_MAX)
+        self.volume_max.setSingleStep(10)
+        self.volume_max.setSuffix(" %")
+        self.volume_max.setValue(clamp_setting(config.get("viewer_volume_max", 200), VOLUME_BOOST_MAX, 200))
+        self.volume_max.setToolTip(tr("Cuanto más alto, más fuerte se oye lo que suena bajo, y más se comprimen los momentos fuertes"))
+        self.volume_max.setEnabled(self.volume_boost.isChecked())
+        self.volume_boost.toggled.connect(self.volume_max.setEnabled)
+        volume_row = QHBoxLayout()
+        volume_row.addWidget(self.volume_boost)
+        volume_row.addWidget(QLabel(tr("Máximo:")))
+        volume_row.addWidget(self.volume_max)
+        volume_row.addStretch(1)
         self.viewer_window_mode.currentIndexChanged.connect(
             lambda: self.viewer_size_widget.setEnabled(self.viewer_window_mode.currentData() == "default")
         )
@@ -450,6 +468,7 @@ class PreferencesDialog(QDialog):
         opening.addRow(tr("Tamaño y posición del visualizador interno:"), self.viewer_window_mode)
         opening.addRow(tr("Dimensiones por defecto:"), self.viewer_size_widget)
         opening.addRow("", self.viewer_button_text)
+        opening.addRow("", volume_row)
         self._custom_schemes = pane_colors.clean_customs(config.get("pane_color_customs"))
         self.pane_scheme = QComboBox()
         for key, (label, _colors) in pane_colors.BUILTIN_SCHEMES.items():
@@ -871,6 +890,8 @@ class PreferencesDialog(QDialog):
         config["name_elide"] = self.name_elide.currentData()
         config["viewer_above_metadata"] = bool(self.panel_order.currentData())
         config["viewer_button_text"] = self.viewer_button_text.isChecked()
+        config["viewer_volume_boost"] = self.volume_boost.isChecked()
+        config["viewer_volume_max"] = self.volume_max.value()
         config["viewer_window_mode"] = self.viewer_window_mode.currentData()
         config["viewer_default_width"] = self.viewer_default_width.value()
         config["viewer_default_height"] = self.viewer_default_height.value()

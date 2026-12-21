@@ -2702,6 +2702,17 @@
     "Para buscar el texto se leyeron {count} archivos de {server} ({size})": "Für die Textsuche wurden {count} Dateien von {server} gelesen ({size})",
     "{count} archivos de {server} de más de {size} no se leyeron": "{count} Dateien auf {server} mit mehr als {size} wurden nicht gelesen",
     "En {server} no se busca el texto dentro de los archivos: habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "Auf {server} wird der Text in den Dateien nicht gesucht: Sie müssten heruntergeladen werden. Aktivieren Sie „Dateien des Servers lesen“, um das zu tun (bis {size} pro Datei)",
-    "Un servidor FTP no ejecuta órdenes": "Ein FTP-Server führt keine Befehle aus"
+    "Un servidor FTP no ejecuta órdenes": "Ein FTP-Server führt keine Befehle aus",
+    "Volumen: {percent} %": "Lautstärke: {percent} %",
+    "Este sistema no deja pasar del 100 %: el motor de vídeo no entrega el audio": "Dieses System erlaubt nicht mehr als 100 %: Die Video-Engine gibt den Ton nicht heraus",
+    "Por encima del 100 %, solo a velocidad normal": "Über 100 % nur bei normaler Geschwindigkeit",
+    "Un clic en la marca vuelve al 100 %": "Ein Klick auf die Markierung setzt auf 100 % zurück",
+    "Permitir subir el volumen del reproductor por encima del 100 %": "Lautstärke des Players über 100 % erlauben",
+    "Para vídeos y audios que suenan bajos. Lo que pasa del 100 % se ve en rojo en el control de volumen, y un limitador evita que el sonido se sature. Desactivado, el volumen llega hasta el 100 %, como siempre": "Für leise Videos und Audiodateien. Alles über 100 % wird im Lautstärkeregler rot angezeigt, und ein Limiter verhindert Übersteuerung. Ausgeschaltet reicht die Lautstärke wie immer bis 100 %",
+    "Máximo:": "Maximum:",
+    "Cuanto más alto, más fuerte se oye lo que suena bajo, y más se comprimen los momentos fuertes": "Je höher, desto lauter wird Leises, und desto stärker werden laute Stellen komprimiert",
+    "Volumen por encima del 100 %": "Lautstärke über 100 %",
+    "Volumen por encima del 100 %: desactivado": "Lautstärke über 100 %: aus",
+    "Volumen por encima del 100 %: hasta el {percent} %": "Lautstärke über 100 %: bis {percent} %"
   }
 }

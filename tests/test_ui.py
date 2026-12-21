@@ -3147,6 +3147,25 @@ def test_starting_a_job_releases_the_file(media_window):
     assert not win.preview.media.has_source
 
 
+def test_closing_the_media_stops_it_without_holding_python(media_window):
+    """Con el motor FFmpeg, `QMediaPlayer.stop` llamado desde Python se quedaba colgado de vez en cuando: tiene el GIL, y el hilo del
+    motor lo pide mientras tiene un cerrojo que `stop` necesita. Se para con `invokeMethod`, que lo suelta."""
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    win = media_window
+    win.preview.show_entry(entry_from_path(str(write_wav(os.path.join(win.source.path, "tono.wav")))))
+    assert wait_until(lambda: loaded(win.preview))
+    media = win.preview.media
+    media.player.stop = lambda: pytest.fail("se llamó a QMediaPlayer.stop desde Python")
+    media.player.play()
+    assert wait_until(lambda: media.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
+    media.stop()
+    assert media.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState and media.has_source
+    media.toggle_play()
+    media.clear()
+    assert media.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState and not media.has_source
+
+
 def test_hiding_the_viewer_stops_and_showing_it_reopens(media_window, tree):
     win = media_window
     write_wav(os.path.join(win.source.path, "tono.wav"))
@@ -5215,7 +5234,8 @@ def test_controls_are_in_one_row_in_order(player):
     _win, media = player
     row = media.controls.layout()
     widgets = [row.itemAt(i).widget() for i in range(row.count())]
-    assert widgets == [media.play_button, media.stop_button, media.repeat_button, media.speed_button, media.seek, media.auto_button, media.mute_button, media.volume]
+    assert widgets == [media.play_button, media.stop_button, media.repeat_button, media.speed_button, media.seek, media.auto_button, media.mute_button,
+                       media.boost_button, media.volume]
     assert media.auto_button.text() == "Auto"
     assert media.layout().indexOf(media.seek) < 0
 
@@ -5296,14 +5316,165 @@ def test_seek_bar_is_ignored_while_the_user_drags_it(player):
     media.seek.setSliderDown(False)
 
 
-def test_volume_wedge_click_sets_volume(player):
-    win, media = player
+def allow_boost(win, media, top=200):
+    win.config["viewer_volume_boost"] = True
+    win.config["viewer_volume_max"] = top
+    media.apply_bar_buttons()  # lo que hace aceptar Preferencias
+
+
+def click_volume(media, x):
     wedge = media.volume
-    point = QPointF(wedge.width() / 2, wedge.height() / 2)
+    point = QPointF(x, wedge.height() / 2)
     QCoreApplication.sendEvent(wedge, QMouseEvent(QEvent.Type.MouseButtonPress, point, wedge.mapToGlobal(point), Qt.MouseButton.LeftButton,
                                                   Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
-    assert win.config["viewer_volume"] == pytest.approx(50, abs=3)
-    assert not wedge.grab().isNull()
+    QCoreApplication.sendEvent(wedge, QMouseEvent(QEvent.Type.MouseButtonRelease, point, wedge.mapToGlobal(point), Qt.MouseButton.LeftButton,
+                                                  Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+
+
+def test_volume_wedge_click_sets_volume(player):
+    win, media = player
+    click_volume(media, media.volume.width() / 2)
+    assert win.config["viewer_volume"] == pytest.approx(50, abs=5)  # de serie llega a 100, como siempre
+    assert not media.volume.grab().isNull()
+
+
+def test_volume_stops_at_100_unless_allowed(player):
+    win, media = player
+    assert media.volume.maximum() == 100 and media.volume.mark_x() is None
+    media.volume.setValue(150)
+    assert media.volume.value() == 100 and not media.boost.active
+    allow_boost(win, media)
+    assert media.volume.maximum() == 200
+    media.volume.setValue(150)
+    win.config["viewer_volume_boost"] = False
+    media.apply_bar_buttons()
+    assert media.volume.maximum() == 100 and win.config["viewer_volume"] == 100 and not media.boost.active
+
+
+def test_clicking_the_100_mark_goes_back_to_100(player):
+    win, media = player
+    allow_boost(win, media)
+    media.volume.setValue(170)
+    click_volume(media, media.volume.mark_x() + 2)
+    assert media.volume.value() == 100 and not media.boost.active
+    assert not media.volume.isSliderDown()
+    click_volume(media, media.volume.width() - 1)  # lejos de la marca, el clic va a ese punto
+    assert media.volume.value() == pytest.approx(200, abs=5)
+    assert "marca" in media.volume.toolTip()
+
+
+def test_the_maximum_volume_can_be_chosen(player):
+    win, media = player
+    normal_width = media.volume.width()
+    allow_boost(win, media, 300)
+    assert media.volume.maximum() == 300 and media.volume.width() > normal_width
+    media.volume.setValue(300)
+    assert media.boost.gain == pytest.approx(9.0)
+    allow_boost(win, media, 900)
+    assert media.volume.maximum() == 400
+    allow_boost(win, media, "mucho")
+    assert media.volume.maximum() == 200
+
+
+def test_the_boost_button_allows_the_volume_over_100_in_every_player(player, tmp_path):
+    from directory_commander_tux_tux.ui.media_player import MediaPlayer
+
+    win, media = player
+    win.config["viewer_volume_max"] = 300
+    other = MediaPlayer(win.config, windowed=True)  # una ventana de vídeo abierta a la vez
+    assert not media.boost_button.isChecked() and "desactivado" in media.boost_button.toolTip()
+    media.boost_button.click()
+    assert win.config["viewer_volume_boost"] is True
+    assert media.volume.maximum() == 300 and other.volume.maximum() == 300 and other.boost_button.isChecked()
+    assert "300" in media.boost_button.toolTip()
+    media.volume.setValue(250)
+    assert media.boost.active
+    other.boost_button.click()
+    assert win.config["viewer_volume_boost"] is False and media.volume.maximum() == 100 and not media.boost_button.isChecked()
+    assert not media.boost.active and media.volume.value() == 100
+    other.deleteLater()
+
+
+def test_there_is_a_mark_every_100_and_each_can_be_clicked(player):
+    win, media = player
+    allow_boost(win, media, 200)
+    assert media.volume.marks() == [100]
+    allow_boost(win, media, 400)
+    assert media.volume.marks() == [100, 200, 300]
+    media.volume.setValue(380)
+    click_volume(media, media.volume._x_of(200) - 1)
+    assert media.volume.value() == 200
+    click_volume(media, media.volume._x_of(300) + 2)
+    assert media.volume.value() == 300
+
+
+def test_the_volume_shows_its_percentage_and_a_gradient_over_100(player):
+    from PySide6.QtGui import QColor
+
+    win, media = player
+    allow_boost(win, media, 200)
+    media.volume.setValue(200)
+    image = media.volume.grab().toImage()
+    bottom = image.height() - 4
+    start, end = QColor(image.pixel(round(media.volume._x_of(110)), bottom)), QColor(image.pixel(image.width() - 3, bottom))
+    assert start.green() > start.red() and end.red() > end.green()  # de verde a rojo
+    blank = media.volume.grab().toImage()
+    media.volume.setValue(0)
+    assert media.volume.grab().toImage() != blank  # el número cambia con el volumen
+
+
+def test_volume_over_100_goes_through_the_boost(player):
+    win, media = player
+    allow_boost(win, media)
+    media.volume.setValue(150)
+    assert win.config["viewer_volume"] == 150
+    assert media.boost.active and media.player.audioBufferOutput() is media.boost.output
+    assert media.player.audioOutput() is media.audio and media.audio.volume() == 0.0  # conectada y callada
+    assert media.boost.gain == pytest.approx(2.25) and "150" in media.volume.toolTip()
+    assert not media.volume.grab().isNull()  # con la parte de aviso pintada
+    media.volume.setValue(100)
+    assert not media.boost.active and media.audio.volume() == pytest.approx(1.0)
+
+
+def test_volume_over_100_only_at_normal_speed(player):
+    win, media = player
+    allow_boost(win, media)
+    media.volume.setValue(180)
+    media.set_playback_rate(2.0)
+    assert not media.boost.active and media.audio.volume() == pytest.approx(1.0)
+    assert "velocidad normal" in media.volume.toolTip()
+    media.set_playback_rate(1.0)
+    assert media.boost.active
+
+
+def test_volume_stays_at_100_when_the_backend_gives_no_audio(player):
+    win, media = player
+    allow_boost(win, media)
+    media.volume.setValue(160)
+    media.boost.unsupported.emit()
+    assert not media.boost.active and media.audio.volume() == pytest.approx(1.0)
+    assert "no deja pasar del 100" in media.volume.toolTip()
+
+
+def test_saved_volume_over_100_is_kept_and_capped(media_window):
+    win = media_window
+    win.config["viewer_volume_boost"] = True
+    win.config["viewer_volume"] = 350
+    win.preview.show_entry(entry_from_path(str(write_wav(os.path.join(win.source.path, "tono.wav")))))
+    assert wait_until(lambda: loaded(win.preview))
+    assert win.preview.media.volume.value() == 200
+
+
+def test_preferences_allow_the_volume_over_100(window):
+    from directory_commander_tux_tux.ui.dialogs import PreferencesDialog
+
+    dialog = PreferencesDialog(window.config)
+    assert not dialog.volume_boost.isChecked() and not dialog.volume_max.isEnabled() and dialog.volume_max.value() == 200
+    dialog.volume_boost.setChecked(True)
+    assert dialog.volume_max.isEnabled()
+    dialog.volume_max.setValue(300)
+    dialog.apply_to(window.config)
+    assert window.config["viewer_volume_boost"] is True and window.config["viewer_volume_max"] == 300
 
 
 def test_player_icons_exist():

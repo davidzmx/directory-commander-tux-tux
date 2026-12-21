@@ -2702,6 +2702,17 @@
     "Para buscar el texto se leyeron {count} archivos de {server} ({size})": "Per cercare il testo sono stati letti {count} file da {server} ({size})",
     "{count} archivos de {server} de más de {size} no se leyeron": "{count} file di {server} più grandi di {size} non sono stati letti",
     "En {server} no se busca el texto dentro de los archivos: habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "Su {server} il testo dentro i file non viene cercato: bisognerebbe scaricarli. Seleziona «Leggere i file del server» per farlo (fino a {size} ciascuno)",
-    "Un servidor FTP no ejecuta órdenes": "Un server FTP non esegue comandi"
+    "Un servidor FTP no ejecuta órdenes": "Un server FTP non esegue comandi",
+    "Volumen: {percent} %": "Volume: {percent} %",
+    "Este sistema no deja pasar del 100 %: el motor de vídeo no entrega el audio": "Questo sistema non consente di superare il 100 %: il motore video non fornisce l'audio",
+    "Por encima del 100 %, solo a velocidad normal": "Oltre il 100 %, solo a velocità normale",
+    "Un clic en la marca vuelve al 100 %": "Un clic sul segno torna al 100 %",
+    "Permitir subir el volumen del reproductor por encima del 100 %": "Consenti di alzare il volume del lettore oltre il 100 %",
+    "Para vídeos y audios que suenan bajos. Lo que pasa del 100 % se ve en rojo en el control de volumen, y un limitador evita que el sonido se sature. Desactivado, el volumen llega hasta el 100 %, como siempre": "Per video e audio che suonano bassi. Quello che supera il 100 % appare in rosso nel controllo del volume, e un limitatore evita che il suono saturi. Disattivato, il volume arriva al 100 %, come sempre",
+    "Máximo:": "Massimo:",
+    "Cuanto más alto, más fuerte se oye lo que suena bajo, y más se comprimen los momentos fuertes": "Più è alto, più si sente forte ciò che è basso, e più vengono compressi i momenti forti",
+    "Volumen por encima del 100 %": "Volume oltre il 100 %",
+    "Volumen por encima del 100 %: desactivado": "Volume oltre il 100 %: disattivato",
+    "Volumen por encima del 100 %: hasta el {percent} %": "Volume oltre il 100 %: fino al {percent} %"
   }
 }
