@@ -483,7 +483,8 @@ class _ServerFiles:
                 counted = _Counted(handle)
                 self.read_files += 1
                 try:
-                    return _scan(counted, query, matcher, is_cancelled)
+                    # Como UTF-8 también en Windows: es lo que usan los servidores, no la codificación de este equipo.
+                    return _scan(counted, {**query, "utf8": True}, matcher, is_cancelled)
                 finally:
                     self.read_bytes += counted.total
         except Exception as exc:  # noqa: BLE001 - paramiko avisa de un canal cerrado con su propia excepción

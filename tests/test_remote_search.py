@@ -595,3 +595,8 @@ def test_the_servers_find_through_a_real_ssh_channel(tmp_path, monkeypatch):
         locked.chmod(0o755)
         remote.disconnect(connection.server)
         testing.close()
+
+
+def test_server_files_are_read_as_utf8_even_where_this_computer_uses_another_encoding(readable, monkeypatch):
+    monkeypatch.setattr(file_search.sys, "platform", "win32")  # en Windows, lo de este equipo se lee como cp1252
+    assert names(run_search(spec(content={"text": "café"}, remote_read=True))) == ["notas.txt"]
