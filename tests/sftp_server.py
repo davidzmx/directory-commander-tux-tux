@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import subprocess
 import threading
 from functools import lru_cache
 
@@ -185,12 +186,61 @@ class _Server(paramiko.ServerInterface):
         self.owner.shells.append(FakeShell(channel))
         return True
 
+    def check_channel_exec_request(self, channel, command):
+        """Solo si se pide al crearlo: ejecuta la orden con sh en este equipo, como haría un servidor de verdad."""
+        if not self.owner.run_commands:
+            return False
+        self.owner.commands.append(command.decode())
+        threading.Thread(target=_run_command, args=(channel, command), daemon=True).start()
+        return True
+
+
+def _run_command(channel, command: bytes) -> None:
+    process = subprocess.Popen(["sh", "-c", command.decode()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def feed() -> None:
+        try:
+            while data := channel.recv(65536):
+                process.stdin.write(data)
+        except (OSError, EOFError):
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+
+    def errors() -> None:
+        try:
+            while chunk := process.stderr.read1(65536):
+                channel.sendall_stderr(chunk)
+        except (OSError, EOFError):
+            pass
+
+    threads = [threading.Thread(target=feed, daemon=True), threading.Thread(target=errors, daemon=True)]
+    for thread in threads:
+        thread.start()
+    try:
+        while chunk := process.stdout.read1(65536):
+            channel.sendall(chunk)
+    except (OSError, EOFError):
+        process.kill()  # el cliente cerró el canal: como sshd, la orden ya no tiene a quién escribir
+    threads[1].join()
+    status = process.wait()
+    try:
+        channel.send_exit_status(status if status >= 0 else 128 - status)  # muerta por una señal, como la da sh
+        channel.close()
+    except (OSError, EOFError):
+        pass
+
 
 class SftpServer:
     """En 127.0.0.1, en un puerto libre. `root` es la carpeta que se ve como raíz del servidor."""
 
-    def __init__(self, root: str, key=None) -> None:
+    def __init__(self, root: str, key=None, run_commands: bool = False) -> None:
         self.root = root
+        self.run_commands = run_commands
+        self.commands: list[str] = []
         self.key = key or host_key()
         os.makedirs(os.path.join(root, "home", USER), exist_ok=True)
         self.shells: list[FakeShell] = []

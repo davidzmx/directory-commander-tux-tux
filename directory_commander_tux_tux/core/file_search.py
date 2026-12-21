@@ -41,6 +41,8 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 _POLL_SECONDS = 0.1
 # El de GNU pone la ruta entre comillas; el de macOS (BSD), sin ellas. Lo que va detrás, el motivo, no lleva dos puntos.
 _FIND_DENIED = re.compile(r"^find: (?:[‘'`\"](.+)[’'`\"]|(/.+)): [^:]+$")
+# En un servidor, para buscar texto sin `grep` allí, hay que descargar cada archivo: solo si se pide, y hasta este tamaño.
+REMOTE_READ_LIMIT = 10 * 1024 ** 2
 
 
 
@@ -59,7 +61,7 @@ def default_state() -> dict:
         "date": {"op": "ignore", "field": "modified", "first": today, "second": today, "amount": 7, "unit": "days"},
         "time": {"op": "ignore", "first": "00:00", "second": "23:59"},
         "size": {"op": "ignore", "first": 1.0, "second": 10.0, "unit": "MB"},
-        "roots": [], "follow": True, "subfolders": True, "archives": False, "quiet": True,
+        "roots": [], "follow": True, "subfolders": True, "archives": False, "quiet": True, "remote_read": False,
         "exclude": default_excludes(), "exclude_hidden": False,
         "advanced": False, "clauses": [],
         "target": "source_new", "collection": DEFAULT_COLLECTION, "clear": True,
@@ -127,9 +129,29 @@ def _encoding(head: bytes, query: dict) -> tuple[str, int]:
     return "cp1252", 0
 
 
+def _scan(handle, query: dict, matcher, is_cancelled) -> bool:
+    chunk = handle.read(_CHUNK)
+    encoding, skip = _encoding(chunk[:4], query)
+    chunk = chunk[skip:]
+    tail = ""
+    while chunk:
+        if is_cancelled and is_cancelled():
+            return False
+        text = tail + chunk.decode(encoding, "replace")
+        if matcher(text):
+            return True
+        tail = text[-_OVERLAP:]
+        chunk = handle.read(_CHUNK)
+    return False
+
+
 def _content_matches(item: "Item", query: dict, matcher, is_cancelled) -> bool:
     if item.is_dir:
         return False
+    if item.server is not None:
+        return item.server.matches(item, query, matcher, is_cancelled)
+    if is_remote_root(item.path):
+        return False  # de un servidor del que no se pueden leer los archivos: no se da por encontrado lo que no se ha mirado
     try:
         if item.in_archive:
             data = archive.read_member(item.path, _MAX_MEMBER_TEXT)
@@ -140,18 +162,7 @@ def _content_matches(item: "Item", query: dict, matcher, is_cancelled) -> bool:
         if not os.path.isfile(item.path):
             return False  # abrir una tubería o un dispositivo se quedaría esperando para siempre
         with open(item.path, "rb") as handle:
-            chunk = handle.read(_CHUNK)
-            encoding, skip = _encoding(chunk[:4], query)
-            chunk = chunk[skip:]
-            tail = ""
-            while chunk:
-                if is_cancelled and is_cancelled():
-                    return False
-                text = tail + chunk.decode(encoding, "replace")
-                if matcher(text):
-                    return True
-                tail = text[-_OVERLAP:]
-                chunk = handle.read(_CHUNK)
+            return _scan(handle, query, matcher, is_cancelled)
     except OSError:
         return False
     return False
@@ -230,6 +241,9 @@ class Item:
     attrs: str = ""
     hidden: bool = False
     in_archive: bool = False
+    is_link: bool = False
+    server: object = field(default=None, repr=False)  # _ServerFiles, si es de un servidor y se puede leer su contenido
+    regular: bool = True  # un archivo normal, no un dispositivo ni una tubería: leerlos se quedaría esperando
 
 
 def _item_from_stat(path: str, name: str, info: os.stat_result, is_dir: bool) -> Item:
@@ -423,10 +437,8 @@ def _asks_for_creation(state: dict) -> bool:
 
 
 def remote_limits(state: dict) -> list[str]:
-    """Lo pedido que en un servidor no se hace igual que en este equipo."""
+    """Lo pedido que en ningún servidor se hace igual que en este equipo. Lo del texto depende de cada servidor: lo dice `_search_server`."""
     notes = []
-    if _asks_for_text(state):
-        notes.append(tr("En un servidor no se busca el texto dentro de los archivos: habría que descargarlos. Ahí no se encuentra nada que lo pida"))
     if state.get("archives"):
         notes.append(tr("En un servidor no se mira dentro de los comprimidos"))
     if _asks_for_creation(state):
@@ -434,72 +446,320 @@ def remote_limits(state: dict) -> list[str]:
     return notes
 
 
-def _walk_server(state: dict, root: str, is_cancelled, denied: list[str], on_folder=None):
+def _lost(connection, exc: BaseException) -> bool:
+    """Si un fallo es de la conexión, y no de ese archivo o esa carpeta."""
+    return isinstance(exc, TimeoutError) or not isinstance(exc, OSError) or not connection.alive
+
+
+def _human_size(size: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "bytes" else f"{size:.1f} {unit}"
+        size /= 1024
+    return ""
+
+
+class _ServerFiles:
+    """Leer el contenido de los archivos de un servidor, por el canal de la búsqueda y hasta `REMOTE_READ_LIMIT` cada uno. Cuenta lo leído
+    para decirlo al terminar."""
+
+    def __init__(self, connection, channel) -> None:
+        self.connection, self.channel = connection, channel
+        self.read_files = self.read_bytes = self.too_big = 0
+
+    def matches(self, item: Item, query: dict, matcher, is_cancelled) -> bool:
+        from . import remote
+
+        if not item.regular:
+            return False
+        if item.size > REMOTE_READ_LIMIT:
+            self.too_big += 1
+            return False
+        inner = remote.inner_of(item.path)
+        try:
+            if item.is_link and not stat.S_ISREG(self.channel.stat(inner).st_mode or 0):
+                return False
+            with self.channel.open(inner, "rb") as handle:
+                counted = _Counted(handle)
+                self.read_files += 1
+                try:
+                    return _scan(counted, query, matcher, is_cancelled)
+                finally:
+                    self.read_bytes += counted.total
+        except Exception as exc:  # noqa: BLE001 - paramiko avisa de un canal cerrado con su propia excepción
+            if _lost(self.connection, exc):
+                raise remote.ConnectionLost(self.connection.server) from exc
+            return False  # sin permiso para leerlo, o ya no está
+
+    def notes(self, server: str) -> list[str]:
+        notes = []
+        if self.read_files:
+            notes.append(tr("Para buscar el texto se leyeron {count} archivos de {server} ({size})", count=self.read_files, server=server,
+                            size=_human_size(self.read_bytes)))
+        if self.too_big:
+            notes.append(tr("{count} archivos de {server} de más de {size} no se leyeron", count=self.too_big, server=server,
+                            size=_human_size(REMOTE_READ_LIMIT)))
+        return notes
+
+
+class _Counted:
+    def __init__(self, handle) -> None:
+        self.handle, self.total = handle, 0
+
+    def read(self, size: int) -> bytes:
+        data = self.handle.read(size)
+        self.total += len(data)
+        return data
+
+
+def _server_item(entry, accessed: float, mode: int, files: "_ServerFiles | None") -> Item:
+    regular = stat.S_ISREG(mode) or stat.S_ISLNK(mode)  # un enlace se comprueba al leerlo
+    return Item(entry.path, entry.name, entry.is_dir, entry.size, entry.mtime, entry.mtime, accessed, "-" if mode & stat.S_IWUSR else "r",
+                entry.hidden, is_link=entry.is_link, server=files, regular=regular)
+
+
+def _walk_server(state: dict, root: str, connection, channel, is_cancelled, denied: list[str], on_folder=None, files=None):
     """Como `_walk`, pidiendo cada carpeta al servidor con un canal propio, para no hacer esperar al panel que lo muestra. Da (elemento, Entry).
     No entra en los enlaces a carpetas: podrían llevar a una de más arriba y no acabar nunca."""
     from . import remote
 
-    connection = remote.connection_for(root)
-    channel = connection.new_sftp()
     excludes = state.get("exclude", [])
-    try:
-        pending = [remote.normalize(root)]
-        while pending:
+    pending = [remote.normalize(root)]
+    while pending:
+        if is_cancelled and is_cancelled():
+            return
+        folder = pending.pop()
+        if on_folder:
+            on_folder(folder)
+        try:
+            found = channel.listdir_attr(remote.inner_of(folder))
+        except Exception as exc:  # noqa: BLE001 - paramiko avisa de un canal cerrado con su propia excepción
+            if _lost(connection, exc):
+                raise remote.ConnectionLost(connection.server) from exc
+            denied.append(folder)
+            continue
+        for attrs in found:
             if is_cancelled and is_cancelled():
                 return
-            folder = pending.pop()
-            if on_folder:
-                on_folder(folder)
             try:
-                found = channel.listdir_attr(remote.inner_of(folder))
-            except OSError as exc:
-                if isinstance(exc, TimeoutError) or not connection.alive:
-                    raise remote.ConnectionLost(connection.server) from exc
-                denied.append(folder)
+                entry = remote._entry(channel, folder, attrs)
+            except OSError:
                 continue
-            except Exception as exc:  # paramiko avisa de un canal cerrado con su propia excepción
-                raise remote.ConnectionLost(connection.server) from exc
-            for attrs in found:
-                if is_cancelled and is_cancelled():
-                    return
-                try:
-                    entry = remote._entry(channel, folder, attrs)
-                except OSError:
+            if is_excluded(remote.inner_of(entry.path), entry.name, excludes, "/"):
+                continue
+            accessed = float(getattr(attrs, "st_atime", 0) or entry.mtime)
+            item = _server_item(entry, accessed, attrs.st_mode or 0, files)
+            if entry.is_dir:
+                if state.get("exclude_hidden") and entry.hidden:
                     continue
-                if is_excluded(remote.inner_of(entry.path), entry.name, excludes, "/"):
-                    continue
-                mode = attrs.st_mode or 0
-                accessed = float(getattr(attrs, "st_atime", 0) or entry.mtime)
-                item = Item(entry.path, entry.name, entry.is_dir, entry.size, entry.mtime, entry.mtime, accessed,
-                            "-" if mode & stat.S_IWUSR else "r", entry.hidden)
-                if entry.is_dir:
-                    if state.get("exclude_hidden") and entry.hidden:
-                        continue
-                    if state.get("subfolders", True) and not entry.is_link:
-                        pending.append(entry.path)
-                yield item, entry
-    finally:
+                if state.get("subfolders", True) and not entry.is_link:
+                    pending.append(entry.path)
+            yield item, entry
+
+
+# ---------------------------------------------------------------- `find` en el propio servidor
+# Lo que se escribe en el servidor es siempre esto, sin nada de lo que se busca: los argumentos de `find` van por la entrada, separados por
+# NUL, y `xargs` se los pasa tal cual. Así ningún intérprete del servidor, sea cual sea, lee lo que se ha escrito en la búsqueda.
+SERVER_COMMAND = "env LC_ALL=C.UTF-8 xargs -0 -x find"
+# Sin «!» ni redirecciones fuera de las comillas: así lo entiende también un intérprete que no es sh, como csh o fish.
+_PROBE = "env LC_ALL=C sh -c 'exec 2>/dev/null; find --version; echo @@; xargs --version; echo @@; grep -V; echo @@; echo x | grep -qP x && echo P'"
+_PROBE_SECONDS = 10.0
+_SERVER_POLL_SECONDS = 0.02
+# Tipo, tipo al que lleva si es un enlace, tamaño, fechas, permisos y la ruta, que va la última: puede llevar tabuladores.
+_SERVER_RECORD = "F%y\\t%Y\\t%s\\t%T@\\t%A@\\t%m\\t%p\\0"
+_SERVER_FOLDER = "D%p\\0"
+
+
+@dataclass
+class ServerTools:
+    find: bool = False  # el de GNU, con su `xargs`
+    grep: bool = False  # el de GNU
+    perl_regex: bool = False  # grep -P
+
+
+def _run_channel(channel, on_output, on_errors, is_cancelled, connection, stdin: bytes = b"", seconds: float | None = None) -> int | None:
+    """Envía `stdin`, lee las dos salidas a la vez y espera a que termine. None si se canceló o pasó el tiempo. Lee las dos a la vez porque
+    si una se llena, el servidor deja de enviar la otra y nadie terminaría."""
+    from . import remote
+
+    if stdin:
+        channel.sendall(stdin)
+    channel.shutdown_write()
+    deadline = None if seconds is None else time.monotonic() + seconds
+    while True:
+        if (is_cancelled and is_cancelled()) or (deadline is not None and time.monotonic() > deadline):
+            return None
+        busy = False
+        if channel.recv_ready():
+            on_output(channel.recv(65536))
+            busy = True
+        if channel.recv_stderr_ready():
+            on_errors(channel.recv_stderr(65536))
+            busy = True
+        if not busy:
+            if channel.exit_status_ready():
+                return channel.recv_exit_status()
+            if not connection.alive:
+                raise remote.ConnectionLost(connection.server)
+            time.sleep(_SERVER_POLL_SECONDS)
+
+
+def server_tools(connection) -> ServerTools:
+    """Qué hay en el servidor para buscar en él mismo. Se pregunta una vez por conexión; si no deja ejecutar órdenes, como las cuentas solo
+    SFTP, o no es el `find` de GNU, nada: se recorre carpeta a carpeta. Se mira lo que responde, no solo si termina bien."""
+    tools = getattr(connection, "search_tools", None)
+    if tools is not None:
+        return tools
+    tools = ServerTools()
+    exec_channel = getattr(connection, "exec_channel", None)
+    if exec_channel is not None:
+        output = bytearray()
+        channel = None
         try:
-            channel.close()
-        except Exception:  # noqa: BLE001 - con la conexión cortada, cerrar también puede fallar
-            pass
+            channel = exec_channel(_PROBE)
+            _run_channel(channel, output.extend, lambda _data: None, None, connection, seconds=_PROBE_SECONDS)
+        except Exception:  # noqa: BLE001 - lo rechace como lo rechace, se busca de la otra forma
+            output.clear()
+        finally:
+            if channel is not None:
+                channel.close()
+        parts = bytes(output).decode("utf-8", "replace").split("@@")
+        if len(parts) == 4:
+            find, xargs, grep, perl = parts
+            tools = ServerTools("GNU findutils" in find and "GNU findutils" in xargs, "GNU grep" in grep, perl.strip() == "P")
+    connection.search_tools = tools
+    return tools
+
+
+def build_server_command(state: dict, roots: list[str], tools: ServerTools) -> Command:
+    """Los argumentos de `find` para el servidor, con la ruta de dentro de cada carpeta. Escribe un registro por carpeta en la que entra («D»)
+    y uno por lo que encuentra («F»), con sus datos: así los resultados no hay que volver a pedirlos uno a uno."""
+    return build_command({**state, "roots": roots}, server=tools)
+
+
+def _server_entry(record: str, server: str):
+    """Un registro «F» en un (elemento, Entry). None si no tiene la forma esperada."""
+    from . import remote
+
+    parts = record.split("\t", 6)
+    if len(parts) != 7:
+        return None
+    kind, target, size, modified, accessed, mode, inner = parts
+    try:
+        size_value, modified_value, accessed_value, mode_value = int(size), float(modified), float(accessed), int(mode, 8)
+    except ValueError:
+        return None
+    is_link = kind == "l"
+    is_dir = (target if is_link else kind) == "d"
+    path = remote.make_path(server, inner)
+    name = inner.rstrip("/").rsplit("/", 1)[-1]
+    entry = listing.Entry(name, path, is_dir, 0 if is_dir else size_value, modified_value, is_link, stat.filemode(mode_value)[1:], name.startswith("."))
+    type_bits = {"f": stat.S_IFREG, "d": stat.S_IFDIR, "l": stat.S_IFLNK}.get(kind, 0)
+    return entry, accessed_value, type_bits | (mode_value & 0o7777)
+
+
+def _search_with_find(state: dict, root: str, connection, tools: ServerTools, search: "Search", collector: "_Collector", is_cancelled, on_folder,
+                      files) -> None:
+    from . import remote
+
+    server = connection.server
+    command = build_server_command(state, [remote.inner_of(remote.normalize(root))], tools)
+    only_checks = _residual_state(state, command, tools)
+    residual = prepare(only_checks, is_cancelled) if only_checks is not None else None
+    errors = bytearray()
+    tail = b""
+
+    def output(chunk: bytes) -> None:
+        nonlocal tail
+        records = (tail + chunk).split(b"\0")
+        tail = records.pop()
+        last_folder = None
+        for raw in records:
+            text = raw.decode("utf-8", "surrogateescape")
+            if text.startswith("D"):
+                last_folder = text[1:]
+                continue
+            parsed = _server_entry(text[1:], server) if text.startswith("F") else None
+            if parsed is None:
+                continue
+            entry, accessed, mode = parsed
+            item = _server_item(entry, accessed, mode, files)
+            if residual is None or residual.matches(item):
+                listing.remember_remote_entry(entry)
+                collector.add(entry.path)
+        if on_folder and last_folder is not None:
+            on_folder(remote.make_path(server, last_folder))
+
+    channel = connection.exec_channel(SERVER_COMMAND)
+    try:
+        arguments = b"".join(os.fsencode(word) + b"\0" for word in command.argv[1:])
+        status = _run_channel(channel, output, errors.extend, is_cancelled, connection, stdin=arguments)
+    finally:
+        channel.close()  # al cancelar, `find` muere en cuanto vuelve a escribir: ya no hay quien lo lea
+    if status is None:
+        return
+    other = []
+    for line in bytes(errors).decode("utf-8", "replace").splitlines():
+        match = _FIND_DENIED.match(line)
+        if match:
+            collector.found.denied.append(remote.make_path(server, match.group(1) or match.group(2)))
+        elif line.strip():
+            other.append(line)
+    if other and status:
+        collector.found.notes.append(tr("find en {server}: {error}", server=remote.short_server(server), error=other[0]))
 
 
 def _search_server(state: dict, root: str, search: "Search", collector: "_Collector", is_cancelled, on_folder) -> None:
-    """Lo que encuentra se guarda con sus datos: al mostrar los resultados no hay que volver a preguntar al servidor por cada uno."""
+    """Con el `find` del servidor si se puede; si no, carpeta a carpeta. Lo que encuentra se guarda con sus datos: al mostrar los resultados
+    no hay que volver a preguntar al servidor por cada uno."""
     from . import remote
 
+    server = remote.server_of(root)
+    channel = None
+    files = None
     try:
-        for item, entry in _walk_server(state, root, is_cancelled, collector.found.denied, on_folder):
-            if is_cancelled and is_cancelled():
-                break
-            if search.matches(item):
-                listing.remember_remote_entry(entry)
-                collector.add(item.path)
+        connection = remote.connection_for(root)
+        server = connection.server
+        tools = server_tools(connection)
+        needs_reading = _asks_for_text(state) and not (tools.find and all(_grep_tests(query, tools) is not None for query in _content_queries(state)))
+        if needs_reading and state.get("remote_read"):
+            channel = connection.new_sftp()
+            files = _ServerFiles(connection, channel)
+        elif needs_reading:
+            collector.found.notes.append(tr("En {server} no se busca el texto dentro de los archivos: habría que descargarlos. Marca «Leer los "
+                                            "archivos del servidor» para hacerlo (hasta {size} cada uno)", server=remote.short_server(server),
+                                            size=_human_size(REMOTE_READ_LIMIT)))
+        if tools.find:
+            if on_folder:
+                on_folder(remote.normalize(root))  # hasta que `find` diga por dónde va
+            _search_with_find(state, root, connection, tools, search, collector, is_cancelled, on_folder, files)
+        else:
+            if channel is None:
+                channel = connection.new_sftp()
+            for item, entry in _walk_server(state, root, connection, channel, is_cancelled, collector.found.denied, on_folder, files):
+                if is_cancelled and is_cancelled():
+                    break
+                if search.matches(item):
+                    listing.remember_remote_entry(entry)
+                    collector.add(item.path)
     except remote.ConnectionLost as exc:
         collector.found.notes.append(tr("Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces", server=remote.short_server(exc.server)))
     except OSError as exc:  # sin conexión con ese servidor
         collector.found.notes.append(str(exc))
+    finally:
+        if channel is not None:
+            try:
+                channel.close()
+            except Exception:  # noqa: BLE001 - con la conexión cortada, cerrar también puede fallar
+                pass
+    if files is not None:
+        collector.found.notes += files.notes(remote.short_server(server))
+
+
+def _content_queries(state: dict) -> list[dict]:
+    if state.get("advanced"):
+        return [clause.get("value", {}) for clause in state.get("clauses", ()) if clause.get("field") == "content" and clause.get("value", {}).get("text")]
+    return [state["content"]] if state["content"].get("text") else []
 
 
 @dataclass
@@ -609,11 +869,14 @@ def _grep_wildcards(word: str) -> str:
     return re.sub(r"[\\.^$+()\[{|]", lambda match: "\\" + match.group(), word).replace("*", ".*").replace("?", ".")
 
 
-def _grep_tests(query: dict) -> list[str] | None:
+def _grep_tests(query: dict, server: "ServerTools | None" = None) -> list[str] | None:
+    """`server`: lo que hay en el servidor en el que se va a ejecutar; si no, se ejecuta en este equipo."""
     words = _words(query)
     if not words:
         return []
     if query.get("diacritics"):
+        return None
+    if server is not None and (not server.grep or (query.get("regex") and not server.perl_regex)):
         return None
     options = ["-q", "-s"]
     if not query.get("case"):
@@ -631,7 +894,7 @@ def _grep_tests(query: dict) -> list[str] | None:
         patterns = [token for word in words for token in ("-e", word)]
     # Solo archivos normales, o enlaces a ellos: grep se quedaría esperando para siempre al leer una tubería o un dispositivo.
     # El `find` de macOS no tiene -xtype: un enlace se comprueba con `test -f`, que lo sigue.
-    regular = ["-xtype", "f"] if sys.platform != "darwin" else ["(", "-type", "f", "-o", "-type", "l", "-exec", "test", "-f", "{}", ";", ")"]
+    regular = ["-xtype", "f"] if server is not None or sys.platform != "darwin" else ["(", "-type", "f", "-o", "-type", "l", "-exec", "test", "-f", "{}", ";", ")"]
     return [*regular, "-exec", "grep", *options, *patterns, "--", "{}", ";"]
 
 
@@ -685,9 +948,9 @@ def _kind_tests(test: dict) -> list[str]:
     return []
 
 
-def _clause_tests(clause: dict) -> list[str] | None:
+def _clause_tests(clause: dict, server: "ServerTools | None" = None) -> list[str] | None:
     kind, value = clause.get("field"), clause.get("value", {})
-    tests = {"name": lambda: _name_tests(value), "content": lambda: _grep_tests(value), "kind": lambda: _kind_tests(value), "date": lambda: _date_tests(value),
+    tests = {"name": lambda: _name_tests(value), "content": lambda: _grep_tests(value, server), "kind": lambda: _kind_tests(value), "date": lambda: _date_tests(value),
              "size": lambda: _size_tests(value)}.get(kind, lambda: None)()
     if tests is None:
         return None
@@ -711,16 +974,17 @@ def _exclude_tests(state: dict) -> list[str]:
     return ["(", *options[1:], ")", "-prune", "-o"] if options else []
 
 
-def build_command(state: dict, folders_to: str | None = None) -> Command:
+def build_command(state: dict, folders_to: str | None = None, server: "ServerTools | None" = None) -> Command:
     """`find` con todo lo que sabe hacer. Lo demás se apunta en `python_checks`. `folders_to`: el archivo en el que escribir cada carpeta en la
-    que entra, para saber por dónde va; no se enseña, porque el que se copie en una terminal no lo necesita."""
+    que entra, para saber por dónde va; no se enseña, porque el que se copie en una terminal no lo necesita. `server`: para ejecutarlo en un
+    servidor con el `find` de GNU, que escribe cada carpeta y cada resultado con sus datos en registros."""
     checks: list[str] = []
     tests: list[str] = []
     if state.get("advanced"):
         joined: list[str] = []
         count = 0
         for clause in state.get("clauses", ()):
-            part = _clause_tests(clause)
+            part = _clause_tests(clause, server)
             if part is None:
                 # En una mezcla de Y y O no se puede quitar una parte sin cambiar el resultado: se comprueban todas después.
                 checks = [tr("todas las reglas, porque alguna no se puede expresar con find")]
@@ -739,7 +1003,7 @@ def build_command(state: dict, folders_to: str | None = None) -> Command:
     else:
         steps = ((_kind_tests(state["kind"]), ""), (_name_tests(state["name"]), tr("el nombre (expresión regular o sin diacríticos)")),
                  (_date_tests(state["date"]), tr("la fecha de creación")),
-                 (_size_tests(state["size"]), ""), (_grep_tests(state["content"]), tr("el texto, sin diacríticos")))
+                 (_size_tests(state["size"]), ""), (_grep_tests(state["content"], server), tr("el texto, sin diacríticos")))
         for part, note in steps:
             if part is None:
                 checks.append(note)
@@ -751,8 +1015,11 @@ def build_command(state: dict, folders_to: str | None = None) -> Command:
         checks.append(tr("lo que hay dentro de los comprimidos"))
     roots = state.get("roots", []) or ["."]
     depth = ["-mindepth", "1"] + ([] if state.get("subfolders", True) else ["-maxdepth", "1"])
-    print_part = ["(", *tests, ")", "-print0"] if tests else ["-print0"]
-    if folders_to and state.get("subfolders", True):
+    action = ["-printf", _SERVER_RECORD] if server is not None else ["-print0"]
+    print_part = ["(", *tests, ")", *action] if tests else action
+    if server is not None and state.get("subfolders", True):
+        print_part = ["(", "-type", "d", "-printf", _SERVER_FOLDER, "-false", ")", "-o", *print_part]
+    elif folders_to and state.get("subfolders", True):
         # Se escribe y no cuenta: «-false» hace que siga, y que la carpeta se compruebe como cualquier otro elemento.
         print_part = ["(", "-type", "d", "-fprint", folders_to, "-false", ")", "-o", *print_part]
     environment = {"LC_ALL": "C.UTF-8"} if state["content"].get("utf8") and state["content"].get("text") else {}
@@ -850,14 +1117,14 @@ def _report_find_errors(errors: bytes, status: int, found: Found) -> None:
         raise OSError(other[0])
 
 
-def _residual_state(state: dict, command: Command) -> dict | None:
+def _residual_state(state: dict, command: Command, server: "ServerTools | None" = None) -> dict | None:
     """Lo pedido, solo con lo que `find` no ha podido comprobar. None si no queda nada."""
     if not [check for check in command.python_checks if check != tr("lo que hay dentro de los comprimidos")]:
         return None
     if state.get("advanced"):
         return state
     blank = default_state()
-    residual = {**state, "kind": blank["kind"], "size": blank["size"], "content": state["content"] if state["content"].get("diacritics") else blank["content"]}
+    residual = {**state, "kind": blank["kind"], "size": blank["size"], "content": state["content"] if _grep_tests(state["content"], server) is None else blank["content"]}
     if _name_tests(state["name"]) is not None:
         residual["name"] = blank["name"]
     if _date_tests(state["date"]) is not None:

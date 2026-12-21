@@ -625,3 +625,19 @@ def test_the_command_is_only_for_the_folders_of_this_computer(window, tree):
     text = panel.command.toPlainText()
     first = text.splitlines()[0]
     assert first.startswith("find -H ") and "izq" in first and "sftp://" not in first and text.splitlines()[-1].startswith("# ")
+
+
+def test_reading_server_files_is_offered_only_with_a_server_folder(window, tree):
+    panel = window.find_panel
+    panel.follow_source = False
+    panel.roots.set_values([str(tree / "izq")])
+    assert panel.remote_read.isHidden()
+    panel.roots.set_values([str(tree / "izq"), "sftp://yo@servidor:22/datos"])
+    assert not panel.remote_read.isHidden() and not panel.state()["remote_read"]
+    panel.remote_read.setChecked(True)
+    state = panel.state()
+    assert state["remote_read"]
+    panel.set_state(file_search.merged_state({**state, "remote_read": False}))
+    assert not panel.remote_read.isChecked()
+    panel.set_state(file_search.merged_state(state))
+    assert panel.remote_read.isChecked()

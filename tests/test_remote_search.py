@@ -1,5 +1,12 @@
-"""Buscar en las carpetas de un servidor: el recorrido, lo que no se puede hacer allí y los resultados que se guardan."""
+"""Buscar en las carpetas de un servidor: el recorrido, el texto de los archivos, el `find` del propio servidor, lo que no se puede hacer allí y
+los resultados que se guardan."""
+import io
+import os
+import shutil
 import stat
+import subprocess
+import sys
+import threading
 
 import pytest
 
@@ -15,9 +22,11 @@ ROOT = f"sftp://{SERVER}/datos"
 class FakeChannel:
     """Un árbol en memoria con lo que se usa de un canal SFTP: {ruta: [Attrs]} y las carpetas que no se dejan leer."""
 
-    def __init__(self, tree, denied=(), cut_after=None):
+    def __init__(self, tree, denied=(), cut_after=None, contents=None):
         self.tree, self.denied, self.cut_after = tree, set(denied), cut_after
+        self.contents = contents or {}  # {ruta: bytes} de lo que se puede leer
         self.listed = []
+        self.opened = []
         self.closed = False
 
     def listdir_attr(self, inner):
@@ -31,7 +40,18 @@ class FakeChannel:
         return list(self.tree[inner])
 
     def stat(self, inner):
+        if inner in self.contents:
+            return Attrs(inner.rsplit("/", 1)[-1], stat.S_IFREG | 0o644, len(self.contents[inner]), 0.0)
         raise FileNotFoundError(2, "No such file")
+
+    def open(self, inner, mode="rb"):
+        self.opened.append(inner)
+        if inner not in self.contents:
+            raise PermissionError(13, "Permission denied")
+        data = self.contents[inner]
+        if isinstance(data, Exception):
+            raise data
+        return io.BytesIO(data)
 
     def close(self):
         self.closed = True
@@ -135,10 +155,50 @@ def test_without_a_connection_it_says_so(monkeypatch):
 
 def test_what_a_server_cannot_do_is_explained(server):
     found = run_search(spec(content={"text": "hola"}, archives=True, date={"op": "after", "field": "created", "first": "1970-01-01"}))
-    assert not found.paths  # el texto no se busca: no se da por encontrado lo que no se ha mirado
+    assert not found.paths and not server.opened  # sin permiso para leer: no se da por encontrado lo que no se ha mirado
     assert len(found.notes) == 3
-    assert any("texto" in note for note in found.notes) and any("comprimidos" in note for note in found.notes)
+    assert any("Leer los archivos del servidor" in note for note in found.notes) and any("comprimidos" in note for note in found.notes)
     assert any("creación" in note for note in found.notes)
+
+
+# ---------------------------------------------------------------- el texto, leyendo los archivos
+CONTENTS = {"/datos/informe.pdf": b"el informe dice hola", "/datos/notas.txt": "café con leche".encode(),
+            "/datos/fotos/informe viejo.pdf": b"nada que ver"}
+
+
+@pytest.fixture
+def readable(monkeypatch):
+    channel = FakeChannel(TREE, contents=CONTENTS)
+    monkeypatch.setattr(remote, "connection_for", lambda path: FakeConnection(channel))
+    monkeypatch.setattr(listing, "_remote_entries", {})
+    return channel
+
+
+def test_with_permission_the_text_is_read_from_the_server(readable):
+    found = run_search(spec(content={"text": "HOLA"}, remote_read=True))
+    assert names(found) == ["informe.pdf"]
+    assert len(readable.opened) == 6  # todos, también el de 5 MB: el límite es de 10
+    assert any("se leyeron 3 archivos" in note for note in found.notes)  # los demás no se dejan abrir
+    assert names(run_search(spec(content={"text": "cafe", "diacritics": True}, remote_read=True))) == ["notas.txt"]
+
+
+def test_files_over_the_limit_are_not_read_and_it_says_how_many(readable, monkeypatch):
+    monkeypatch.setattr(file_search, "REMOTE_READ_LIMIT", 1000)
+    found = run_search(spec(content={"text": "hola"}, remote_read=True))
+    assert "/datos/informe.pdf" not in readable.opened and "/datos/fotos/playa.jpg" not in readable.opened
+    assert any(note.startswith("2 archivos de yo@servidor de más de") for note in found.notes)
+
+
+def test_a_connection_lost_while_reading_keeps_what_was_found(monkeypatch):
+    channel = FakeChannel(TREE, contents={**CONTENTS, "/datos/notas.txt": EOFError("se cortó")})
+
+    class Dying(FakeConnection):
+        alive = True
+
+    connection = Dying(channel)
+    monkeypatch.setattr(remote, "connection_for", lambda path: connection)
+    found = run_search(spec(content={"text": "hola"}, remote_read=True))
+    assert any("Se cortó la conexión" in note for note in found.notes)
 
 
 def test_it_tells_which_folder_it_is_looking_at(server):
@@ -263,3 +323,275 @@ def test_a_real_search_copies_its_results_here(real_server, tmp_path):
     assert not moved.errors and (tmp_path / "informe final.pdf").exists()
     listing.set_results("real", found.paths)
     assert listing.list_dir(listing.results_path("real")) == []  # se movió: ya no está donde se encontró
+
+
+# ---------------------------------------------------------------- `find` en el propio servidor
+class LocalExec:
+    """Lo que se usa de un canal de órdenes de paramiko, ejecutando la orden en este equipo con sh: como un servidor con el `find` de GNU."""
+
+    def __init__(self, command):
+        self.command = command
+        self.process = subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.out, self.err, self.lock = bytearray(), bytearray(), threading.Lock()
+        self.stdin = bytearray()
+        self.closed = False
+        self.threads = [threading.Thread(target=self._pump, args=pair, daemon=True)
+                        for pair in ((self.process.stdout, self.out), (self.process.stderr, self.err))]
+        for thread in self.threads:
+            thread.start()
+
+    def _pump(self, stream, buffer):
+        while chunk := stream.read1(65536):
+            with self.lock:
+                buffer.extend(chunk)
+
+    def sendall(self, data):
+        self.stdin.extend(data)
+
+    def shutdown_write(self):
+        self.process.stdin.write(self.stdin)
+        self.process.stdin.close()
+
+    def recv_ready(self):
+        with self.lock:
+            return bool(self.out)
+
+    def recv_stderr_ready(self):
+        with self.lock:
+            return bool(self.err)
+
+    def _take(self, buffer, size):
+        with self.lock:
+            data = bytes(buffer[:size])
+            del buffer[:size]
+            return data
+
+    def recv(self, size):
+        return self._take(self.out, size)
+
+    def recv_stderr(self, size):
+        return self._take(self.err, size)
+
+    def exit_status_ready(self):
+        if self.process.poll() is None:
+            return False
+        for thread in self.threads:
+            thread.join()
+        return True
+
+    def recv_exit_status(self):
+        return self.process.wait()
+
+    def close(self):
+        self.closed = True
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+
+class ShellConnection(FakeConnection):
+    def __init__(self, channel=None, answer=None):
+        super().__init__(channel)
+        self.commands = []
+        self.answer = answer
+
+    def exec_channel(self, command):
+        self.commands.append(command)
+        if self.answer is not None:
+            return self.answer(command)
+        return LocalExec(command)
+
+    def new_sftp(self):
+        if self.channel is None:
+            pytest.fail("con find en el servidor no se recorre carpeta a carpeta")
+        return self.channel
+
+
+gnu_find = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("xargs") or not file_search.find_reports_folders(),
+                              reason="hace falta el find de GNU para hacer de servidor")
+
+
+@pytest.fixture
+def shell_server(tmp_path, monkeypatch):
+    base = tmp_path / "datos"
+    (base / "sub" / "más hondo").mkdir(parents=True)
+    (base / "informe.pdf").write_bytes(b"1" * 100)
+    (base / "sub" / "más hondo" / "informe final.pdf").write_text("el texto dice HOLA")
+    (base / "sub" / "foto.jpg").write_bytes(b"3")
+    (base / "cache").mkdir()
+    (base / "cache" / "informe.tmp").write_text("x")
+    os.symlink(base / "sub", base / "enlace")
+    connection = ShellConnection()
+    monkeypatch.setattr(remote, "connection_for", lambda path: connection)
+    monkeypatch.setattr(listing, "_remote_entries", {})
+    return base, f"sftp://{SERVER}{base}", connection
+
+
+def server_spec(root, **changes):
+    state = spec(**changes)
+    state["roots"] = [root]
+    return state
+
+
+@gnu_find
+def test_the_servers_own_find_is_used_and_brings_the_data(shell_server):
+    base, root, connection = shell_server
+    folders = []
+    found = run_search(server_spec(root, name={"text": "informe"}, exclude=["cache"]), on_folder=folders.append)
+    assert names(found) == ["informe final.pdf", "informe.pdf"] and not found.notes
+    assert connection.commands[-1] == file_search.SERVER_COMMAND  # nada de lo buscado va en la orden
+    assert folders[0] == root and f"{root}/sub/más hondo" in folders
+    entry = listing._remote_entries[f"{root}/informe.pdf"]
+    assert (entry.size, entry.is_dir, entry.attrs[:2]) == (100, False, "rw")
+    assert file_search.server_tools(connection).find
+
+
+@gnu_find
+def test_on_the_server_grep_looks_for_the_text_and_python_for_the_rest(shell_server):
+    _base, root, connection = shell_server
+    assert names(run_search(server_spec(root, content={"text": "hola"}))) == ["informe final.pdf"]
+    assert names(run_search(server_spec(root, name={"text": r"^inf.*\.pdf$", "regex": True}))) == ["informe final.pdf", "informe.pdf"]
+    # Como el `find` de este equipo: un enlace a una carpeta no cuenta como carpeta, y no se entra en él.
+    assert names(run_search(server_spec(root, kind={"kind": "folders"}))) == ["cache", "más hondo", "sub"]
+    assert "enlace" in names(run_search(server_spec(root, name={"text": "enlace"})))
+    found = run_search(server_spec(root, name={"text": "informe"}, subfolders=False))
+    assert names(found) == ["informe.pdf"]
+    # Sin diacríticos no lo sabe hacer grep: sin permiso para leer los archivos, se dice.
+    found = run_search(server_spec(root, content={"text": "hóla", "diacritics": True}))
+    assert not found.paths and any("Leer los archivos" in note for note in found.notes)
+
+
+@gnu_find
+def test_nothing_that_is_searched_for_reaches_a_shell_on_the_server(tmp_path, monkeypatch):
+    base = tmp_path / "datos"
+    base.mkdir()
+    hostile = ["$(touch ROTO) informe", "`touch ROTO` informe", "informe ' ; touch ROTO ; '", "-informe", "informe\nen dos líneas",
+               'informe "comillas" \\ y barra', "informe\tcon tabulador"]
+    for name in hostile:
+        (base / name).write_text("hola")
+    connection = ShellConnection()
+    monkeypatch.setattr(remote, "connection_for", lambda path: connection)
+    monkeypatch.setattr(listing, "_remote_entries", {})
+    monkeypatch.chdir(tmp_path)
+    root = f"sftp://{SERVER}{base}"
+    for text in ("informe", "$(touch ROTO)", "' ; touch ROTO ; '", "-exec", "`touch ROTO`"):
+        run_search(server_spec(root, name={"text": text}, content={"text": text}))
+    found = run_search(server_spec(root, name={"text": "informe"}))
+    assert sorted(remote.name_of(path) for path in found.paths) == sorted(hostile)
+    assert not (tmp_path / "ROTO").exists() and not (base / "ROTO").exists()
+    assert set(connection.commands) == {file_search._PROBE, file_search.SERVER_COMMAND}
+
+
+@gnu_find
+@pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="root puede leerlo todo")
+def test_a_folder_the_servers_find_cannot_read_is_reported(shell_server):
+    base, root, _connection = shell_server
+    locked = base / "cerrada"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        found = run_search(server_spec(root, name={"text": "informe"}))
+    finally:
+        locked.chmod(0o755)
+    assert found.denied == [f"{root}/cerrada"] and "informe.pdf" in names(found) and not found.notes
+
+
+@gnu_find
+def test_cancelling_stops_the_servers_find(shell_server):
+    _base, root, connection = shell_server
+    found = run_search(server_spec(root), is_cancelled=lambda: len(connection.commands) > 1)
+    assert found.cancelled and not found.paths
+
+
+@pytest.mark.parametrize("answer", ["raises", "sftp_only"])
+def test_without_the_servers_find_it_walks_the_folders(monkeypatch, answer):
+    def reply(command):
+        if answer == "raises":
+            raise OSError("Unable to execute command")
+        return FakeAnswer(b"This service allows sftp connections only.\n")
+
+    connection = ShellConnection(FakeChannel(TREE), reply)
+    monkeypatch.setattr(remote, "connection_for", lambda path: connection)
+    monkeypatch.setattr(listing, "_remote_entries", {})
+    found = run_search(spec(name={"text": "informe"}))
+    assert names(found) == ["informe secreto.pdf", "informe viejo.pdf", "informe.pdf", "informe.tmp"]
+    assert connection.commands == [file_search._PROBE]  # se pregunta una vez por conexión
+    run_search(spec(name={"text": "informe"}))
+    assert connection.commands == [file_search._PROBE]
+
+
+class FakeAnswer:
+    """Un canal que ya ha respondido y terminado."""
+
+    def __init__(self, output, status=1):
+        self.output, self.status = output, status
+
+    def sendall(self, data):
+        pass
+
+    def shutdown_write(self):
+        pass
+
+    def recv_ready(self):
+        return bool(self.output)
+
+    def recv(self, size):
+        data, self.output = self.output[:size], self.output[size:]
+        return data
+
+    def recv_stderr_ready(self):
+        return False
+
+    def exit_status_ready(self):
+        return True
+
+    def recv_exit_status(self):
+        return self.status
+
+    def close(self):
+        pass
+
+
+def test_the_real_sftp_share_does_not_run_commands_and_text_is_read_when_allowed(real_server):
+    shared, root = real_server
+    (shared / "sub" / "notas.txt").write_text("una nota con la palabra clave")
+    connection = remote.connection_for(root)
+    assert not file_search.server_tools(connection).find  # el del programa rechaza las órdenes
+    state = spec(content={"text": "palabra clave"})
+    state["roots"] = [root]
+    assert not run_search(state).paths
+    found = run_search({**state, "remote_read": True})
+    assert names(found) == ["notas.txt"] and any("se leyeron" in note for note in found.notes)
+
+
+@gnu_find
+def test_the_servers_find_through_a_real_ssh_channel(tmp_path, monkeypatch):
+    """Con paramiko de verdad: el canal de órdenes, las dos salidas, la entrada y el estado al terminar."""
+    from tests.sftp_server import PASSWORD as TEST_PASSWORD, USER as TEST_USER, SftpServer
+
+    monkeypatch.setattr(listing, "_remote_entries", {})
+    base = tmp_path / "datos"
+    (base / "sub").mkdir(parents=True)
+    for number in range(300):  # más de lo que cabe de una vez en la ventana del canal
+        (base / "sub" / f"informe {number:03}.txt").write_text("hola" if number % 2 else "adiós")
+    locked = base / "cerrada"
+    locked.mkdir()
+    testing = SftpServer(str(tmp_path / "servidor"), run_commands=True)
+    known = str(tmp_path / "known_hosts")
+    remote.accept_host_key("127.0.0.1", testing.port, testing.key, known)
+    connection = remote.connect(remote.Profile("prueba", "127.0.0.1", testing.port, TEST_USER), TEST_PASSWORD, known)
+    try:
+        locked.chmod(0)
+        root = remote.make_path(connection.server, str(base))
+        found = run_search(server_spec(root, name={"text": "informe"}, content={"text": "hola"}))
+        assert len(found.paths) == 150 and not found.notes
+        if os.geteuid() != 0:
+            assert found.denied == [remote.make_path(connection.server, str(locked))]
+        assert testing.commands == [file_search._PROBE, file_search.SERVER_COMMAND]
+        assert listing._remote_entries[found.paths[0]].size == 4
+        found = run_search(server_spec(root), is_cancelled=lambda: len(testing.commands) >= 3)  # la sonda ya se hizo: no se repite
+        assert found.cancelled and len(found.paths) < 302 and testing.commands[-1] == file_search.SERVER_COMMAND
+    finally:
+        locked.chmod(0o755)
+        remote.disconnect(connection.server)
+        testing.close()

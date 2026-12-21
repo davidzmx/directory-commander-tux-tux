@@ -639,6 +639,9 @@ class FindPanel(QWidget):
         self.subfolders = QCheckBox(tr("Buscar en subcarpetas"))
         self.archives = QCheckBox(tr("Buscar dentro de comprimidos"))
         self.quiet = QCheckBox(tr("No avisar de las carpetas sin permiso"))
+        self.remote_read = QCheckBox(tr("Leer los archivos del servidor"))
+        self.remote_read.setToolTip(tr("Para buscar texto en un servidor que no puede buscarlo él mismo (por FTP, o sin find y grep de GNU): "
+                                       "descarga cada archivo, hasta {size}", size=file_search._human_size(file_search.REMOTE_READ_LIMIT)))
         self.subfolders.setToolTip(tr("Sin marcar, solo se mira lo que está directamente en esas carpetas"))
         self.archives.setToolTip(tr("Mira también dentro de los ZIP y otros comprimidos. Tarda más"))
         self.quiet.setToolTip(tr("Sin marcar, al terminar se dice en qué carpetas no se pudo mirar"))
@@ -670,7 +673,7 @@ class FindPanel(QWidget):
         where_flow = FlowLayout(where)
         where_flow.setContentsMargins(0, 0, 0, 0)
         where_flow.setSpacing(FLOW_SPACING)
-        for box in (self.subfolders, self.archives, self.quiet):
+        for box in (self.subfolders, self.archives, self.quiet, self.remote_read):
             where_flow.addWidget(box)
         side.addWidget(where, 1, 1)
         side.addWidget(self.excludes_button, 2, 0, Qt.AlignmentFlag.AlignTop)
@@ -724,7 +727,7 @@ class FindPanel(QWidget):
         self.content.box.lineEdit().returnPressed.connect(self.start)
         for editor in (self.name, self.content, self.kind_filter, self.date_filter, self.time_filter, self.size_filter, self.rules, self.roots, self.excludes):
             editor.changed.connect(self._options_changed)
-        for box in (self.subfolders, self.archives, self.quiet, self.clear, self.advanced):
+        for box in (self.subfolders, self.archives, self.quiet, self.remote_read, self.clear, self.advanced):
             box.toggled.connect(lambda _checked: self._options_changed())
         for editor in (self.date_filter, self.time_filter, self.size_filter, self.rules, self.roots, self.excludes):
             editor.changed.connect(self.check_room)  # los que cambian de alto; lo que se escribe, no
@@ -811,7 +814,7 @@ class FindPanel(QWidget):
         target_roots = self.roots.values
         return {"name": self.name.state(), "content": self.content.state(), "kind": self.kind_filter.state(), "date": self.date_filter.state(), "time": self.time_filter.state(),
                 "size": self.size_filter.state(), "roots": list(target_roots), "follow": self.follow_source, "subfolders": self.subfolders.isChecked(),
-                "archives": self.archives.isChecked(), "quiet": self.quiet.isChecked(), "exclude": list(self.excludes.values), "exclude_hidden": self.exclude_hidden,
+                "archives": self.archives.isChecked(), "quiet": self.quiet.isChecked(), "remote_read": self.remote_read.isChecked(), "exclude": list(self.excludes.values), "exclude_hidden": self.exclude_hidden,
                 "advanced": self.advanced.isChecked(), "clauses": self.rules.state(), "target": self.target.currentData(),
                 "collection": self.collection.currentText().strip() or file_search.DEFAULT_COLLECTION, "clear": self.clear.isChecked()}
 
@@ -828,6 +831,7 @@ class FindPanel(QWidget):
         self.subfolders.setChecked(bool(state["subfolders"]))
         self.archives.setChecked(bool(state["archives"]))
         self.quiet.setChecked(bool(state["quiet"]))
+        self.remote_read.setChecked(bool(state["remote_read"]))
         self.excludes.set_values(state["exclude"], notify=False)
         self.exclude_hidden = bool(state["exclude_hidden"])
         self.rules.set_state(state["clauses"])
@@ -841,8 +845,13 @@ class FindPanel(QWidget):
         self._options_changed()
 
     def _options_changed(self) -> None:
+        self._update_remote_read()
         if not self._loading:
             self._update_command()
+
+    def _update_remote_read(self) -> None:
+        """Solo sirve para las carpetas de un servidor: sin ninguna, no se enseña."""
+        self.remote_read.setVisible(any(file_search.is_remote_root(root) for root in self.roots.values))
 
     def _update_command(self) -> None:
         if self.command.isHidden():
@@ -855,7 +864,8 @@ class FindPanel(QWidget):
             return
         roots = state.get("roots", [])
         local = [root for root in roots if not file_search.is_remote_root(root)]
-        server_note = "# " + tr("En las carpetas de un servidor no se usa find: el programa le pide cada carpeta y comprueba él las reglas")
+        server_note = "# " + tr("En las carpetas de un servidor se usa su propio find si es el de GNU y deja ejecutar órdenes; si no, el programa "
+                                "le pide cada carpeta y comprueba él las reglas")
         if roots and not local:
             self.command.setPlainText(server_note)
             return

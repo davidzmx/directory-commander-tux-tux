@@ -476,7 +476,7 @@ def test_a_pipe_in_the_folder_does_not_hang_the_search_of_text(tmp_path, content
 @needs_linux
 def test_cancelling_is_noticed_while_find_writes_nothing_and_ends_what_it_runs(tmp_path, monkeypatch):
     os.mkfifo(tmp_path / "tubo")
-    monkeypatch.setattr(file_search, "_grep_tests", lambda _query: ["-exec", "grep", "-q", "aguja", "--", "{}", ";"])  # sin la protección: se queda leyendo la tubería
+    monkeypatch.setattr(file_search, "_grep_tests", lambda _query, _server=None: ["-exec", "grep", "-q", "aguja", "--", "{}", ";"])  # sin la protección: se queda leyendo la tubería
     limit = time.monotonic() + 0.3
     spawned = []
     real = subprocess.Popen

@@ -2692,10 +2692,16 @@
     "No se pudo buscar": "Impossibile eseguire la ricerca",
     "Detenida tras {seconds} s": "Interrotta dopo {seconds} s",
     "Terminada en {seconds} s": "Completata in {seconds} s",
-    "En un servidor no se busca el texto dentro de los archivos: habría que descargarlos. Ahí no se encuentra nada que lo pida": "Su un server il testo all'interno dei file non viene cercato: bisognerebbe scaricarli. Lì non si trova nulla che lo richieda",
     "En un servidor no se mira dentro de los comprimidos": "Su un server non si guarda dentro gli archivi compressi",
     "Un servidor no da la fecha de creación: se usa la de modificación": "Un server non fornisce la data di creazione: si usa quella di modifica",
     "Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces": "La connessione con {server} si è interrotta: viene mostrato ciò che è stato trovato fino ad allora",
-    "En las carpetas de un servidor no se usa find: el programa le pide cada carpeta y comprueba él las reglas": "Nelle cartelle di un server find non viene usato: il programma richiede ogni cartella e verifica da sé le regole"
+    "Leer los archivos del servidor": "Leggere i file del server",
+    "Para buscar texto en un servidor que no puede buscarlo él mismo (por FTP, o sin find y grep de GNU): descarga cada archivo, hasta {size}": "Per cercare testo su un server che non può cercarlo da solo (via FTP, o senza find e grep di GNU): scarica ogni file, fino a {size}",
+    "En las carpetas de un servidor se usa su propio find si es el de GNU y deja ejecutar órdenes; si no, el programa le pide cada carpeta y comprueba él las reglas": "Nelle cartelle di un server si usa il suo find se è quello di GNU e il server consente di eseguire comandi; altrimenti il programma chiede ogni cartella e controlla lui stesso le regole",
+    "find en {server}: {error}": "find su {server}: {error}",
+    "Para buscar el texto se leyeron {count} archivos de {server} ({size})": "Per cercare il testo sono stati letti {count} file da {server} ({size})",
+    "{count} archivos de {server} de más de {size} no se leyeron": "{count} file di {server} più grandi di {size} non sono stati letti",
+    "En {server} no se busca el texto dentro de los archivos: habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "Su {server} il testo dentro i file non viene cercato: bisognerebbe scaricarli. Seleziona «Leggere i file del server» per farlo (fino a {size} ciascuno)",
+    "Un servidor FTP no ejecuta órdenes": "Un server FTP non esegue comandi"
   }
 }

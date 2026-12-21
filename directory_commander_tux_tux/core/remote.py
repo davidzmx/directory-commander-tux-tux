@@ -490,6 +490,19 @@ class Connection:
                 self.close()
                 raise ConnectionLost(self.server) from exc
 
+    def exec_channel(self, command: str):
+        """Una orden en el servidor, en su propio canal, sin terminal. Quien la usa lee sus salidas y cierra el canal."""
+        with self.lock:
+            self.ensure()
+            channel = self.client.get_transport().open_session(timeout=OPERATION_TIMEOUT)
+        try:
+            channel.settimeout(OPERATION_TIMEOUT)
+            channel.exec_command(command)
+        except BaseException:
+            channel.close()
+            raise
+        return channel
+
     def start_path(self) -> str:
         return make_path(self.server, self.profile.folder or self.home)
 
@@ -535,6 +548,9 @@ class FtpConnection(Connection):
 
     def new_sftp(self):
         return self._client()
+
+    def exec_channel(self, command: str):
+        raise OSError(tr("Un servidor FTP no ejecuta órdenes"))
 
     def close(self) -> None:
         client, self.sftp = self.sftp, None
