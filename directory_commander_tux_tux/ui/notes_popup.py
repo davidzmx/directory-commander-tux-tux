@@ -212,7 +212,7 @@ class NotesPopup(QDialog):
         self.title_input = QLineEdit()
         self.title_input.setPlaceholderText(tr("Título de la nota"))
         self.title_input.textEdited.connect(self._on_title_edited)
-        self.title_input.selectionChanged.connect(self._on_title_selection_changed)
+        self.title_input.editingFinished.connect(self._fill_empty_title)
         editor_top.addWidget(self.title_input, 1)
 
         self.copied_label = QLabel(tr("¡Copiado!"))
@@ -409,14 +409,6 @@ class NotesPopup(QDialog):
                 self._pending_selection = text
                 self._selection_copy_timer.start()
 
-    def _on_title_selection_changed(self) -> None:
-        if self._loading:
-            return
-        text = self.title_input.selectedText()
-        if text.strip():
-            self._pending_selection = text
-            self._selection_copy_timer.start()
-
     def _copy_selected_text(self) -> None:
         if self._pending_selection:
             QApplication.clipboard().setText(self._pending_selection)
@@ -495,6 +487,7 @@ class NotesPopup(QDialog):
             return
         self._current_id = note_id
         self._loading = True
+        self.title_input.setPlaceholderText(tr("Título de la nota"))
         self.title_input.setText(note.title)
         self.editor.setPlainText(note.content)
         self._loading = False
@@ -542,9 +535,22 @@ class NotesPopup(QDialog):
         note = next((n for n in self.notes if n.id == self._current_id), None)
         if note:
             if actual_custom is None:
-                self.title_input.setText(note.title)
+                if self.title_input.hasFocus() and not custom_title:
+                    # Se está escribiendo otro nombre: el automático se ve en gris y el campo no se rellena bajo el cursor.
+                    self.title_input.setPlaceholderText(note.title)
+                else:
+                    self.title_input.setText(note.title)
             self._update_list_item_title(note.id, note.title)
         notes.save_notes(self.config_dir, self.notes)
+
+    def _fill_empty_title(self) -> None:
+        """Al salir del nombre sin escribir nada, se queda el automático: la primera línea del contenido."""
+        if self._loading or not self._current_id or self.title_input.text().strip():
+            return
+        note = next((n for n in self.notes if n.id == self._current_id), None)
+        if note:
+            self.title_input.setText(note.title)
+        self.title_input.setPlaceholderText(tr("Título de la nota"))
 
     def new_note(self) -> None:
         self._save_current_note()

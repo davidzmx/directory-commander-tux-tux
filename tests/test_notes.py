@@ -241,3 +241,68 @@ def test_notes_popup_click_outside_closes_and_respects_click(tmp_path, qapp_for_
     parent.close()
 
 
+
+
+def test_clearing_the_title_does_not_refill_it_while_typing(tmp_path, qapp_for_gc):
+    from PySide6.QtCore import QCoreApplication
+    from directory_commander_tux_tux.ui.notes_popup import NotesPopup
+
+    popup = NotesPopup(str(tmp_path))
+    popup.new_note()
+    popup.editor.setPlainText("- reproducir gif\n- extraer fotogramas")
+    popup._save_current_note()
+    popup.title_input.setText("Pendientes")
+    popup._on_title_edited("Pendientes")
+    popup._save_current_note()
+    popup.show()
+    popup.activateWindow()
+    popup.title_input.setFocus()
+    QCoreApplication.processEvents()
+    if not popup.title_input.hasFocus():
+        import pytest
+        pytest.skip("sin foco en esta plataforma")
+    # Se borra el nombre para escribir otro y se espera más que el guardado automático.
+    popup.title_input.clear()
+    popup._on_title_edited("")
+    popup._save_current_note()
+    assert popup.title_input.text() == ""
+    assert popup.title_input.placeholderText() == "- reproducir gif"  # el automático, en gris
+    assert popup.list_widget.currentItem().text() == "- reproducir gif"
+    popup.title_input.setText("Ideas")
+    popup._on_title_edited("Ideas")
+    popup._save_current_note()
+    assert popup.title_input.text() == "Ideas"
+    assert popup.list_widget.currentItem().text() == "Ideas"
+    popup.close()
+
+
+def test_leaving_an_empty_title_takes_the_first_line(tmp_path, qapp_for_gc):
+    from directory_commander_tux_tux.ui.notes_popup import NotesPopup
+
+    popup = NotesPopup(str(tmp_path))
+    popup.new_note()
+    popup.editor.setPlainText("primera línea\nsegunda")
+    popup._save_current_note()
+    popup.title_input.clear()
+    popup._on_title_edited("")
+    popup._fill_empty_title()
+    assert popup.title_input.text() == "primera línea"
+    assert popup.title_input.placeholderText() == "Título de la nota"
+    popup.close()
+
+
+def test_selecting_the_title_does_not_copy(tmp_path, qapp_for_gc):
+    from directory_commander_tux_tux.ui.notes_popup import NotesPopup
+
+    popup = NotesPopup(str(tmp_path))
+    popup.new_note()
+    popup.editor.setPlainText("contenido")
+    popup._save_current_note()
+    qapp_for_gc.clipboard().setText("lo de antes")
+    popup._pending_selection = ""
+    popup.title_input.setText("Un título largo")
+    popup.title_input.selectAll()
+    assert not popup._selection_copy_timer.isActive()
+    popup._copy_selected_text()
+    assert qapp_for_gc.clipboard().text() == "lo de antes"
+    popup.close()
