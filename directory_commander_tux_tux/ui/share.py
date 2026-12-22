@@ -150,6 +150,7 @@ class ShareDialog(QDialog):
         self.anonymous = QCheckBox(tr("Permitir entrar sin contraseña (anónimo), solo para ver y descargar"))
         self.writable = QCheckBox(tr("Permitir subir, cambiar y borrar archivos"))
         self.show_hidden = QCheckBox(tr("Mostrar también los archivos ocultos"))
+        self.show_hidden.setChecked(True)
         self.show_hidden.setToolTip(tr("Sin marcar, los ocultos no salen en las listas, aunque se pueden abrir si se conoce su nombre"))
         self.save_as = QCheckBox(tr("Guardar como perfil:"))
         self.save_name = QLineEdit()

@@ -6,7 +6,7 @@ Lo que protege a quien comparte:
 - La contraseña se genera al azar y se compara en tiempo constante. Cada fallo hace esperar, y tras MAX_FAILURES la dirección
   queda bloqueada BAN_SECONDS.
 - De serie, solo lectura. El acceso anónimo (FTP y WebDAV) es siempre de solo lectura.
-- De serie, los archivos ocultos no aparecen en las listas (sí se abren si se conoce su ruta, como en cualquier carpeta).
+- Los archivos ocultos aparecen de serie; se pueden quitar de las listas (y aun así se abren si se conoce su ruta).
 """
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ class ShareSettings:
     anonymous: bool = False  # FTP y WebDAV; siempre de solo lectura
     host: str = "0.0.0.0"
     local_only: bool = True
-    show_hidden: bool = False
+    show_hidden: bool = True
 
 
 PROFILES_KEY = "share_profiles"
@@ -239,7 +239,7 @@ class ShareProfile:
     user: str = DEFAULT_USER
     writable: bool = False
     anonymous: bool = False
-    show_hidden: bool = False
+    show_hidden: bool = True
 
     @property
     def password_key(self) -> str:
@@ -271,7 +271,7 @@ def profiles_from(raw) -> list[ShareProfile]:
         user = item.get("user") if isinstance(item.get("user"), str) and item.get("user").strip() else DEFAULT_USER
         seen.add(name.strip().casefold())
         result.append(ShareProfile(name.strip(), protocol, port, user.strip(), item.get("writable") is True,
-                                   item.get("anonymous") is True and protocol in ANONYMOUS_PROTOCOLS, item.get("show_hidden") is True))
+                                   item.get("anonymous") is True and protocol in ANONYMOUS_PROTOCOLS, item.get("show_hidden") is not False))
     return result
 
 

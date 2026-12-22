@@ -508,8 +508,8 @@ def test_profiles_are_cleaned():
            {"name": ""}, "basura", {"protocol": "ftp"}]
     profiles = share_server.profiles_from(raw)
     assert [p.to_dict() for p in profiles] == [
-        {"name": "Móvil", "protocol": "ftp", "port": 2300, "user": "yo", "writable": True, "anonymous": True, "show_hidden": False},
-        {"name": "Raro", "protocol": "sftp", "port": 2222, "user": "invitado", "writable": False, "anonymous": False, "show_hidden": False}]
+        {"name": "Móvil", "protocol": "ftp", "port": 2300, "user": "yo", "writable": True, "anonymous": True, "show_hidden": True},
+        {"name": "Raro", "protocol": "sftp", "port": 2222, "user": "invitado", "writable": False, "anonymous": False, "show_hidden": True}]
     assert share_server.find_profile(raw, " MÓVIL ").port == 2300
     settings = profiles[0].settings("/tmp/x", "clave")
     assert (settings.protocol, settings.port, settings.user, settings.password, settings.writable, settings.anonymous) == ("ftp", 2300, "yo", "clave", True, True)
@@ -755,7 +755,31 @@ def test_hidden_files_are_not_listed_unless_asked(tmp_path, shared, fast, protoc
 
 
 def test_profiles_keep_whether_hidden_files_are_shown():
-    [profile] = share_server.profiles_from([{"name": "casa", "protocol": "webdav", "port": 8080, "show_hidden": True}])
-    assert profile.show_hidden and profile.to_dict()["show_hidden"] is True
-    assert profile.settings("/x", "clave").show_hidden
-    assert not share_server.profiles_from([{"name": "casa"}])[0].show_hidden
+    [profile] = share_server.profiles_from([{"name": "casa", "protocol": "webdav", "port": 8080, "show_hidden": False}])
+    assert not profile.show_hidden and profile.to_dict()["show_hidden"] is False
+    assert not profile.settings("/x", "clave").show_hidden
+    assert share_server.profiles_from([{"name": "casa"}])[0].show_hidden  # de serie se ven, también en los perfiles de antes
+    assert ShareSettings("/x").show_hidden
+
+
+def test_the_dialog_shows_hidden_files_unless_unchecked(app, tmp_path):  # noqa: F811
+    from directory_commander_tux_tux.ui.share import ShareDialog
+    dialog = ShareDialog(str(tmp_path))
+    assert dialog.show_hidden.isChecked() and dialog.settings().show_hidden
+    dialog.show_hidden.setChecked(False)
+    assert not dialog.settings().show_hidden
+
+
+def test_the_qr_code_is_drawn_module_by_module(app):  # noqa: F811
+    import segno
+
+    from directory_commander_tux_tux.ui.share import QR_MODULE_PIXELS, qr_pixmap
+    text = "http://192.168.0.10:8080/"
+    image = qr_pixmap(text).toImage()
+    rows = list(segno.make(text, error="m").matrix_iter(scale=1, border=4))
+    assert image.width() == image.height() == len(rows) * QR_MODULE_PIXELS
+    middle = QR_MODULE_PIXELS // 2
+    for y, row in enumerate(rows):
+        for x, dark in enumerate(row):
+            pixel = image.pixelColor(x * QR_MODULE_PIXELS + middle, y * QR_MODULE_PIXELS + middle)
+            assert (pixel.lightness() < 128) == bool(dark), (x, y)

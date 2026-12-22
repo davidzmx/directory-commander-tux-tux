@@ -300,6 +300,7 @@ def test_sharing_by_webdav_from_the_window(window, tree, monkeypatch, fast):  # 
     addresses = [panel.addresses.item(row).text() for row in range(panel.addresses.count())]
     assert addresses and all(address.startswith("http://") and address.endswith(f":{share.settings.port}/") for address in addresses)
     assert "webdav://" in panel.details.text() and "Conectar a unidad de red" in panel.details.text()
+    assert not panel.qr.isHidden() and not panel.qr.pixmap().isNull()  # el QR de la dirección elegida, para la cámara del móvil
     connection = http.client.HTTPConnection("127.0.0.1", share.settings.port, timeout=10)
     connection.request("GET", "/")  # el navegador, sin contraseña: es anónimo
     response = connection.getresponse()

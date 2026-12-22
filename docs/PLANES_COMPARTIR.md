@@ -1,6 +1,6 @@
 # Compartir una carpeta en la red
 
-Tres planes para que otro equipo o el móvil vean una carpeta de este equipo. El plan 1 (base común, SFTP y FTP) está implementado, salvo FTPS y el código QR sin la biblioteca `segno` (ver «Lo que quedó fuera»). El plan 2 (WebDAV) está implementado con un servidor propio, sin dependencias (ver «Cómo quedó»). El plan 3 está por hacer.
+Tres planes para que otro equipo o el móvil vean una carpeta de este equipo. El plan 1 (base común, SFTP y FTP) está implementado, salvo FTPS (ver «Lo que quedó fuera»). El plan 2 (WebDAV) está implementado con un servidor propio, sin dependencias (ver «Cómo quedó»). El plan 3 está por hacer.
 
 Orden recomendado:
 1. **Base común + SFTP y FTP.** SFTP no añade dependencias; FTP usa `pyftpdlib`.
@@ -49,7 +49,7 @@ Ninguno de los tres está pensado para internet. Para entrar desde fuera de casa
 ### Lo que quedó fuera
 
 - **FTPS:** `pyftpdlib` lo hace con pyOpenSSL, que sería otra dependencia.
-- **Código QR:** se muestra solo si está instalada la biblioteca `segno`.
+- **Código QR:** al principio solo salía con la biblioteca `segno` instalada; ahora es una dependencia del programa, y sale siempre.
 - **El comando** es `Set SHARE=Folder|Selected|Off|List`, en lugar de uno nuevo llamado `Share`.
 
 ---
@@ -98,7 +98,7 @@ Peculiaridades de Windows:
 - Autenticación: solo Digest (MD5, qop=auth), con nonces firmados que caducan a los cinco minutos; uno viejo se renueva sin contar como fallo. Sin HTTPS de momento.
 - Anónimo: solo para leer, como en FTP; escribir sigue pidiendo la contraseña.
 - Conectados: cada dirección que ha pedido algo en los últimos dos minutos. Echar a alguien cierra sus conexiones y bloquea su dirección cinco minutos.
-- Los archivos ocultos no aparecen de serie (también en SFTP y FTP); se pueden mostrar desde el diálogo.
+- Los archivos ocultos se ven de serie; desde el diálogo se pueden quitar de las listas (también en SFTP y FTP).
 - Abrir un servidor WebDAV en un panel está hecho: `core/webdav.py`, con `webdav://` y `webdavs://`.
 - Falta: HTTPS en el servidor del programa, y probarlo con el Explorador de Windows, Dolphin, el Finder y un móvil.
 
