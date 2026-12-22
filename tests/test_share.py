@@ -702,3 +702,22 @@ def test_the_preferences_page_chooses_where_to_show_them(app):  # noqa: F811
     page.view.setCurrentIndex(page.view.findData("window"))
     page.apply_to(config)
     assert config["share_view"] == "window" and share_ui.in_window(config)
+
+
+def test_the_tab_menu_stops_sharing_its_folder(window, tree, share_dialog):  # noqa: F811
+    group = window.groups[0]
+    shared_view = group.current
+    window._view_activated(shared_view)
+    window.run_command("Set SHARE=Folder")
+    assert len(window.shares.shares) == 1
+    other = group.add_tab(str(tree[1]))  # otra pestaña, ahora la activa
+    group.setCurrentWidget(other)
+
+    def labels(view):
+        return [action.text() for action in group.tab_menu(group.indexOf(view)).actions()]
+    assert "Dejar de compartir esta carpeta" in labels(shared_view)
+    assert "Dejar de compartir esta carpeta" not in labels(other)
+    menu = group.tab_menu(group.indexOf(shared_view))
+    next(action for action in menu.actions() if action.text() == "Dejar de compartir esta carpeta").trigger()
+    assert window.shares.shares == []  # la de su pestaña, aunque no sea la activa
+    assert "Dejar de compartir esta carpeta" not in labels(shared_view)

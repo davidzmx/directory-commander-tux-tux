@@ -693,6 +693,9 @@ class PaneGroup(QTabWidget):
         view = self.widget(index)
         menu.addAction(tr("Duplicar pestaña"), lambda: self.add_tab(view.path, after=view).copy_view_settings(view))
         menu.addAction(tr("Renombrar pestaña…"), lambda: self.rename_tab(self.indexOf(view)))
+        if self.window_.shares.share_for(view.path) is not None:
+            menu.addSeparator()
+            menu.addAction(themed("share"), tr("Dejar de compartir esta carpeta"), lambda: self.window_.stop_sharing(view.path))
         menu.addSeparator()
         menu.addAction(themed("close"), tr("Cerrar pestaña"), lambda: self.close_tab(self.indexOf(view)))
         others = menu.addAction(tr("Cerrar las demás pestañas"), lambda: self._close_others(view))
@@ -4623,6 +4626,12 @@ class MainWindow(ExtraCommands, QMainWindow):
         if chosen.isValid():
             self.set_folder_color(path, chosen.name())
 
+    def stop_sharing(self, path: str) -> None:
+        """Deja de compartir la carpeta compartida en la que está `path`; si hay alguien conectado, antes lo pregunta."""
+        share = self.shares.share_for(path)
+        if share is not None and (not share.clients() or self._confirm(tr("Hay alguien conectado. ¿Dejar de compartir igualmente?"))):
+            self.shares.stop(share)
+
     def _set_share(self, value: str) -> None:
         """Folder, compartir la carpeta del panel activo; Selected, la carpeta seleccionada; el nombre de un perfil, compartir la del panel
         activo con ese perfil; Off, dejar de compartir la del panel activo; List, mostrar el panel de las carpetas compartidas; Toggle,
@@ -4636,9 +4645,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             else:
                 self.show_shares()
         elif key == "off":
-            share = self.shares.share_for(self.source.path)
-            if share is not None and (not share.clients() or self._confirm(tr("Hay alguien conectado. ¿Dejar de compartir igualmente?"))):
-                self.shares.stop(share)
+            self.stop_sharing(self.source.path)
         elif key in ("folder", "selected"):
             folder = self.source.path
             if key == "selected":
