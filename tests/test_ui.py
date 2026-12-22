@@ -348,7 +348,7 @@ def test_extracting_over_existing_files_asks_first(window, tree, monkeypatch):
     assert (left / "a.txt").read_text() == "A"
     monkeypatch.setattr(window, "_confirm", lambda *_a, **_k: True)
     window.run_command("Extract HERE SUBFOLDER=no")
-    assert wait_until(lambda: (left / "a.txt").read_text() == "nuevo")
+    assert wait_until(lambda: not window.jobs.running and (left / "a.txt").read_text() == "nuevo")  # leerlo mientras se sustituye falla en Windows
 
 
 def test_the_extract_menu_offers_the_same_choices_as_kde(window, tree):
@@ -1811,10 +1811,12 @@ def tree_children(item):
 def test_tree_has_home_favorites_and_drives(window):
     tree_widget = window.tree
     tops = [tree_widget.topLevelItem(i) for i in range(tree_widget.topLevelItemCount())]
-    assert [t.isExpanded() for t in tops[:3]] == [True, True, True]
-    assert tops[0] is tree_widget.home_item and tops[1] is tree_widget.favorites_item and tops[2] is tree_widget.root_item
-    # En Linux, detrás, los dispositivos: ocultos mientras no haya ninguno, como en estas pruebas.
-    assert tops[3:] == ([] if sys.platform == "win32" else [tree_widget.devices_item]) and all(top.isHidden() for top in tops[3:])
+    shown = [top for top in tops if not top.isHidden()]
+    assert [t.isExpanded() for t in shown] == [True, True, True]
+    assert shown == [tree_widget.home_item, tree_widget.favorites_item, tree_widget.root_item]
+    # Ocultas mientras no haya nada: las colecciones, tras los favoritos, y en Linux los dispositivos, detrás.
+    assert tops == [tree_widget.home_item, tree_widget.favorites_item, tree_widget.collections_item, tree_widget.root_item,
+                    *([] if sys.platform == "win32" else [tree_widget.devices_item])]
     assert assert_label(tops[0]) and tops[1].text(0) == "Favoritos"
 
 

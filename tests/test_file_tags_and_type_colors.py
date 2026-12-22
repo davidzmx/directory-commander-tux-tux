@@ -300,7 +300,7 @@ def test_settings_travel_in_the_appearance_group():
 def test_a_saved_default_file_menu_gets_the_tags_entry():
     previous = context_menu._PREVIOUS_DEFAULTS[context_menu.FILE][-1]
     order = context_menu.normalize_layout({"order": previous}, context_menu.FILE)["order"]
-    assert order.index("Color de esta carpeta") == order.index("Estilo") - 1 == order.index("Etiquetas") - 2 == order.index("Atributos…") - 3
+    assert order.index("Color de esta carpeta") == order.index("Estilo") - 1 == order.index("Etiquetas") - 2 == order.index("Añadir a la colección") - 3 == order.index("Atributos…") - 4
 
 
 def test_tags_column_is_offered_outside_metadata():

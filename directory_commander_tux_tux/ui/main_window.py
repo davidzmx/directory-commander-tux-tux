@@ -26,13 +26,14 @@ from ..core.config import (COMMAND_TIPS, COMPARE_COMMAND, DEFAULT_SORTS, GENERAT
 from ..core.fsops import Answer, Collision, OpResult
 from ..core import media_info, pdf_sign
 from ..core.media_info import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
-from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, FOLDER_SORT_COLUMNS, entry_from_path, format_size, format_time, has_computer_view, is_results, results_exist, results_name, results_path,
+from ..core.listing import (COMPUTER_LABEL, COMPUTER_PATH, CONTENT_TYPES, FOLDER_SORT_COLUMNS, entry_from_path, format_size, format_time, has_computer_view, collection_exists, collection_name, collection_path, is_collection, is_results, is_virtual, results_exist, results_name, results_path,
                             location_label)
 from . import clipboard, drive_watch, theme
 from .background import GuiAsker, collect_garbage_in_gui_thread, run_bg
 from .check_combo import CheckCombo
 from .batch_rename import BatchRenameDialog
 from .dialogs import PreferencesDialog, PropertiesDialog, SetAttrDialog
+from .collections_ui import CollectionCommands
 from .extra_commands import ExtraCommands, _turn
 from .favorites_pages import AddFavoriteDialog
 from .file_view import Breadcrumb, DiskMeter, FileView, FolderList
@@ -284,7 +285,7 @@ def favorite_tooltip(path: str, exists: bool | None) -> str:
 
 
 def _location_exists(path: str) -> bool:
-    return (path == COMPUTER_PATH and has_computer_view()) or results_exist(path) or os.path.isdir(path)
+    return (path == COMPUTER_PATH and has_computer_view()) or results_exist(path) or collection_exists(path) or os.path.isdir(path)
 
 
 def remote_host(path: str) -> str:
@@ -302,8 +303,8 @@ def _tab_title(path: str, show_drive: bool = True, prefix: str = "") -> str:
     """`prefix`: la parte de la ruta que distingue esta pestaña de otra que se llama igual («David\\»)."""
     if path == COMPUTER_PATH:
         return COMPUTER_LABEL
-    if is_results(path):
-        return results_name(path)
+    if is_virtual(path):
+        return location_label(path)
     if remote.is_remote(path):
         name = remote.name_of(path) if remote.inner_of(path) != "/" else "/"
         return f"{name} ({remote_host(path)})"  # que se vea siempre que no es una carpeta del equipo
@@ -519,7 +520,7 @@ class PaneGroup(QTabWidget):
             return {}
         show_drive = self.settings["show_drive"]
         paths = [view.path for view in self.views() if view is not None and not view.tab_name and view.path
-                 and view.path != COMPUTER_PATH and not is_results(view.path) and not remote.is_remote(view.path)]
+                 and view.path != COMPUTER_PATH and not is_virtual(view.path) and not remote.is_remote(view.path)]
 
         def same_name(path: str) -> str:  # con la letra de unidad a la vista, en unidades distintas ya no se confunden
             drive = os.path.splitdrive(path)[0].casefold() if show_drive else ""
@@ -548,8 +549,8 @@ class PaneGroup(QTabWidget):
             return themed("share", LED_GREEN if self.window_._led_lit else LED_DIM_GREEN)
         if not self.settings["show_icons"]:
             return QIcon()
-        if is_results(view.path) or view.path == COMPUTER_PATH:
-            return themed("search" if is_results(view.path) else "gomycomputer")
+        if is_virtual(view.path) or view.path == COMPUTER_PATH:
+            return themed("search" if is_results(view.path) else "collection" if is_collection(view.path) else "gomycomputer")
         color = self.window_.folder_icon_colors().get(folder_colors.key_of(view.path))
         return tinted(themed("folder"), color) if color else themed("folder")
 
@@ -825,7 +826,7 @@ class PaneGroup(QTabWidget):
         self._place_add_button()
 
 
-class MainWindow(ExtraCommands, QMainWindow):
+class MainWindow(CollectionCommands, ExtraCommands, QMainWindow):
     def __init__(self, config: Config | None = None, start_paths: list[str] | None = None) -> None:
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
@@ -833,6 +834,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._applied_thumbnail_size = self._thumbnail_size()  # el de Preferencias; al cambiarlo allí se aplica a todos los paneles
         file_tags.use(os.path.join(self.config.directory, file_tags.DB_NAME))  # la lista propia, donde el archivo no puede guardarlas
         file_styles.use(os.path.join(self.config.directory, file_styles.DB_NAME))
+        self._setup_collections()
         self._temp_dirs: list[str] = []
         self._connecting: set[str] = set()  # servidores a los que se está conectando por una dirección escrita a mano
         self.remote_files = sftp.RemoteFiles(self)
@@ -944,6 +946,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self._build_style_bar()
         self._build_location_bar()
         self._rebuild_favorites_bar()
+        self._rebuild_collections()
         # La barra de estado general se ve o no según las preferencias, nunca a ratos: mostrarla y ocultarla movería toda la ventana.
         # Sin ella, sus avisos van en la fila del panel activo.
         self.statusBar().setSizeGripEnabled(False)
@@ -1252,6 +1255,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         self.tree.set_folder_icon_colors(self.folder_icon_colors())
         self.tree.zoomRequested.connect(lambda step: self.zoom_tree(self.tree, step))
         self.tree.folderMenuRequested.connect(lambda path, where: self.show_tree_folder_menu(self.source, path, where))
+        self.tree.collectionMenuRequested.connect(lambda name, where: self.show_collection_menu(self.source, name, where))
         self._apply_tree_zoom(self.tree)
         self.tree.pathActivated.connect(self._tree_path_activated)
         self.tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.source, paths, target, move))
@@ -1382,6 +1386,8 @@ class MainWindow(ExtraCommands, QMainWindow):
         tree.set_folder_icon_colors(self.folder_icon_colors())
         tree.zoomRequested.connect(lambda step: self.zoom_tree(tree, step))
         tree.folderMenuRequested.connect(lambda path, where: self.show_tree_folder_menu(self.groups[self.pane_trees.index(tree)].current, path, where))
+        tree.collectionMenuRequested.connect(lambda name, where: self.show_collection_menu(self.groups[self.pane_trees.index(tree)].current, name, where))
+        tree.set_collections(self.collections.names())
         # Busca su número cada vez: al cerrar otro panel puede cambiar.
         tree.pathActivated.connect(lambda path: self._pane_tree_activated(self.pane_trees.index(tree), path))
         tree.filesDropped.connect(lambda paths, target, move: self._files_dropped(self.groups[self.pane_trees.index(tree)].current, paths, target, move))
@@ -2961,7 +2967,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         return [view for group in self.groups for view in group.views()]
 
     def _sync_pair(self) -> tuple[str, str] | None:
-        if self.dest is None or COMPUTER_PATH in (self.source.path, self.dest.path) or is_results(self.source.path) or is_results(self.dest.path):
+        if self.dest is None or COMPUTER_PATH in (self.source.path, self.dest.path) or is_virtual(self.source.path) or is_virtual(self.dest.path):
             return None
         return self.source.path, self.dest.path
 
@@ -3023,7 +3029,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         if hasattr(self, "location") and view is self.groups[self.active_side].current:
             self._update_roles()
             self._sync_tree()
-            if view.path != view.previous_path and not is_results(view.path):
+            if view.path != view.previous_path and not is_virtual(view.path):
                 self._remember_recent(view.path)
                 self._follow_navigation(view, view.previous_path)
         if hasattr(self, "location"):
@@ -3340,7 +3346,7 @@ class MainWindow(ExtraCommands, QMainWindow):
             # Ejecutar solo una parte podría hacer algo distinto de lo pedido.
             self._report(tr("No disponible en Directory Commander Tux Tux: {text} ({reason})", text=text, reason=reason))
             return
-        if is_results(self.source.path) and (command.name in NOT_IN_RESULTS or (command.name == "copy" and command.has("HERE"))):
+        if is_virtual(self.source.path) and (command.name in NOT_IN_RESULTS or (command.name == "copy" and command.has("HERE"))):
             self.statusBar().showMessage(tr("No disponible en los resultados de una búsqueda: abre primero una carpeta"), 5000)
             return
         if remote.is_remote(self.source.path) and (command.name not in ON_SERVER or (command.name == "clipboard" and (command.has("COPY") or command.has("CUT")))):
@@ -3525,6 +3531,9 @@ class MainWindow(ExtraCommands, QMainWindow):
             raise OSError(tr("No se puede copiar directamente en {COMPUTER_LABEL}: abre primero una unidad o carpeta.", COMPUTER_LABEL=COMPUTER_LABEL))
         if is_results(target):
             raise OSError(tr("No se puede copiar en los resultados de una búsqueda: abre primero una carpeta."))
+        if is_collection(target):  # una colección no tiene carpeta propia: lo que se suelta o se pega se añade como referencia
+            self.add_to_collection(collection_name(target), paths)
+            return
         verb = tr("Mover") if move else tr("Copiar")
         if verify is None:
             verify = self.config.get("verify_copies") is True
@@ -4595,7 +4604,7 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     @staticmethod
     def _can_have_folder_color(path: str) -> bool:
-        return path != COMPUTER_PATH and not is_results(path) and archive.split_archive_path(path) is None
+        return path != COMPUTER_PATH and not is_virtual(path) and archive.split_archive_path(path) is None
 
     def _add_folder_color_menu(self, menu: QMenu, entry) -> None:
         """En el clic derecho de una carpeta de la lista: su color, sin tener que entrar en ella."""
@@ -4731,7 +4740,7 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     @staticmethod
     def _shareable(path: str) -> bool:
-        return (path != COMPUTER_PATH and not is_results(path) and not remote.is_remote(path) and archive.split_archive_path(path) is None
+        return (path != COMPUTER_PATH and not is_virtual(path) and not remote.is_remote(path) and archive.split_archive_path(path) is None
                 and os.path.isdir(path))
 
     def show_shares(self, share=None) -> None:
@@ -5885,6 +5894,9 @@ class MainWindow(ExtraCommands, QMainWindow):
             menu.addAction(themed("favoritesadd"), tr("Añadir a favoritos"), lambda: self._add_favorite_dialog(view, folders[0].path))
         if len(entries) == 1 and folders and local and self._shareable(folders[0].path):
             self._add_share_menu(menu, folders[0].path, True)
+        if local and not is_collection(view.path):
+            self.add_collection_menu(menu, [entry.path for entry in entries])
+        self.add_collection_entry_actions(menu, view, entries)
         if images and not on_server:
             add(tr("Ver imágenes"), "Show", icon="show")
         if view.view_mode == "thumbnails":
@@ -6028,12 +6040,14 @@ class MainWindow(ExtraCommands, QMainWindow):
 
     def build_folder_menu(self, view: FileView) -> QMenu:
         """Menú de la carpeta abierta: lo que se hace en ella, sin tocar lo seleccionado."""
-        in_archive = view.path == COMPUTER_PATH or is_results(view.path) or archive.split_archive_path(view.path) is not None
+        in_archive = view.path == COMPUTER_PATH or is_virtual(view.path) or archive.split_archive_path(view.path) is not None
         on_server = remote.is_remote(view.path)
         local = not in_archive and not on_server  # lo que solo se hace con carpetas del equipo
         menu = QMenu(self)
         add = lambda *args, **kwargs: self._add_command(menu, *args, **kwargs)
-        add(tr("Pegar"), "Clipboard PASTE", bool(clipboard.read_files()[0]) and not in_archive, "paste")
+        add(tr("Pegar"), "Clipboard PASTE", bool(clipboard.read_files()[0]) and (not in_archive or is_collection(view.path)), "paste")
+        if is_results(view.path):
+            menu.addAction(themed("collection"), tr("Guardar como colección…"), lambda: QTimer.singleShot(0, lambda: self.save_results_as_collection(view.path)))
         menu.addSeparator()
         add(tr("Nueva carpeta"), "CreateFolder", not in_archive, "makedir")
         add(tr("Nuevo archivo de texto"), "CreateFile" if on_server else "FileType NEW=.txt", not in_archive, "newtextfile")
@@ -6117,7 +6131,7 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _show_folder_menu(self, view: FileView, position) -> None:
         self._view_activated(view)
         path = view.path
-        usable = path != COMPUTER_PATH and not is_results(path) and archive.split_archive_path(path) is None and not remote.is_remote(path)
+        usable = path != COMPUTER_PATH and not is_virtual(path) and archive.split_archive_path(path) is None and not remote.is_remote(path)
         self._exec_with_shell_items(self.build_folder_menu(view), position,
                                     (lambda window: self._system_menu([path], window, folder=True)) if usable else None)
 
@@ -6421,6 +6435,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         for temp in self._temp_dirs:
             shutil.rmtree(temp, ignore_errors=True)
         self.remote_files.dispose()
+        self._dispose_collections()
         self.shares.stop_all()
         remote.disconnect_all()
         QThreadPool.globalInstance().waitForDone(2000)

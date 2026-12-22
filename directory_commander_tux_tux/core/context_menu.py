@@ -13,7 +13,7 @@ BROWSE_ARCHIVE = N_("Explorar contenido")
 THUMBNAIL_SIZE = N_("Tamaño de las miniaturas")
 
 DEFAULT_LAYOUTS: dict[str, list[str]] = {
-    FOLDER: [N_("Pegar"), SEPARATOR,
+    FOLDER: [N_("Pegar"), N_("Guardar como colección…"), SEPARATOR,
              N_("Nueva carpeta"), N_("Nuevo archivo de texto"), N_("Nuevo ZIP vacío"), SEPARATOR,
              N_("Ver"), THUMBNAIL_SIZE, N_("Ordenar archivos por"), N_("Ordenar carpetas por"), N_("Vista plana"), N_("Mostrar ocultos"), SEPARATOR,
              N_("Seleccionar todo"), N_("Actualizar"), N_("Calcular tamaños de carpetas"), N_("Uso del disco…"), SEPARATOR,
@@ -23,10 +23,11 @@ DEFAULT_LAYOUTS: dict[str, list[str]] = {
     FILE: [N_("Abrir"), OPEN_WITH, N_("Editar Markdown"), N_("Ver JSON"), BROWSE_ARCHIVE, N_("Abrir en una pestaña nueva"), N_("Añadir a favoritos"), N_("Compartir esta carpeta en la red…"), N_("Ver imágenes"), THUMBNAIL_SIZE, SEPARATOR,
            N_("Copiar"), N_("Copiar rutas como texto"), N_("Cortar"), SEPARATOR,
            N_("Copiar a destino"), N_("Mover a destino"), N_("Duplicar aquí"), SEPARATOR,
+           N_("Quitar de la colección"), N_("Buscar dónde está…"), N_("Quitar los que faltan"), SEPARATOR,
            N_("Renombrar"), N_("Enviar a la papelera"), N_("Eliminar definitivamente"), SEPARATOR,
            N_("Extraer"), N_("Comprimir en ZIP…"), N_("Comprimir en TAR.GZ…"), N_("Imagen"), N_("Audio"), N_("Calcular hash"), N_("Calcular tamaño"), SEPARATOR,
            SHELL_ITEMS, SEPARATOR,
-           N_("Color de esta carpeta"), N_("Estilo"), N_("Etiquetas"), N_("Atributos…"), N_("Propiedades")],
+           N_("Color de esta carpeta"), N_("Estilo"), N_("Etiquetas"), N_("Añadir a la colección"), N_("Atributos…"), N_("Propiedades")],
 }
 
 

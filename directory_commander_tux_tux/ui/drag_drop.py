@@ -7,7 +7,8 @@ from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
-from ..core import fsops, remote
+from ..core import file_collections, fsops, remote
+from ..core.listing import is_collection
 
 DRAG_ICON = 32
 _own_drag_with_right_button = False
@@ -73,8 +74,11 @@ class DropDecider:
         return pressed
 
     def operation(self, event, destination: str) -> str | None:
-        """"move", "copy" o None si soltar ahí no hace nada. Mayús obliga a mover y Ctrl a copiar."""
+        """"move", "copy" o None si soltar ahí no hace nada. Mayús obliga a mover y Ctrl a copiar. En una colección, «copy» es añadir
+        la referencia: nunca se mueve ni se copia nada."""
         self._note_buttons(event)
+        if is_collection(destination):
+            return "copy" if any(file_collections.can_hold(path) for path in self.paths) else None
         modifiers = event.modifiers()
         force_move = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         force_copy = bool(modifiers & Qt.KeyboardModifier.ControlModifier)

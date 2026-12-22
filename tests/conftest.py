@@ -92,10 +92,11 @@ def destroy_windows():
 def no_leftover_tag_store():
     """Cada ventana apunta las etiquetas a la lista de su configuración: al acabar la prueba, ninguna operación debe seguir usándola."""
     yield
-    from directory_commander_tux_tux.core import file_styles, file_tags
+    from directory_commander_tux_tux.core import file_collections, file_styles, file_tags
 
     file_tags.use(None)
     file_styles.use(None)
+    file_collections.register(None)
 
 
 EXIT_WAIT_SECONDS = 120

@@ -21,7 +21,7 @@ from ..core import archive, folder_formats, fsops, git_tools, qbittorrent, remot
 from ..core.config import THUMB_SIZES
 from ..core.bar_buttons import PATH
 from ..core.drives import list_drives
-from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, FOLDER_SORT_COLUMNS, folder_sort_column, format_size, has_computer_view, is_results, list_dir, location_label, results_name, sort_entries
+from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, FOLDER_SORT_COLUMNS, folder_sort_column, format_size, has_computer_view, is_virtual, list_dir, location_label, sort_entries
 from ..core.platform_utils import home_dir, root_of
 from . import theme
 from . import drive_watch
@@ -1313,8 +1313,8 @@ class ItemsView(_DropMixin, QListView):
 
 def path_crumbs(path: str) -> list[tuple[str, str]]:
     """Tramos de la barra de ruta como (etiqueta, destino). En Windows empiezan por «Este equipo»."""
-    if is_results(path):
-        return [(results_name(path), path)]
+    if is_virtual(path):
+        return [(location_label(path), path)]
     if remote.is_remote(path):
         return remote.crumbs(path)
     crumbs = [(COMPUTER_LABEL, COMPUTER_PATH)] if has_computer_view() else []
@@ -2359,10 +2359,10 @@ class FileView(QWidget):
                     del self._history[:-self.history_limit]
                 self._history_pos = len(self._history) - 1
         changed = path != self.path
-        if is_results(path) and not is_results(self.path):  # sin la columna de la ubicación, los resultados no dirían dónde está cada uno
+        if is_virtual(path) and not is_virtual(self.path):  # sin la columna de la ubicación, los resultados no dirían dónde está cada uno
             self._mode_before_results = self.view_mode
             self.set_view_mode("details")
-        elif is_results(self.path) and not is_results(path) and self._mode_before_results:
+        elif is_virtual(self.path) and not is_virtual(path) and self._mode_before_results:
             self.set_view_mode(self._mode_before_results)
             self._mode_before_results = ""
         self.previous_path = self.path
@@ -2468,7 +2468,7 @@ class FileView(QWidget):
             self.navigate(parent, focus=self.path)
 
     def parent_path(self) -> str:
-        if self.path == COMPUTER_PATH or is_results(self.path):
+        if self.path == COMPUTER_PATH or is_virtual(self.path):
             return ""
         if remote.is_remote(self.path):
             return remote.parent(self.path)
@@ -2478,7 +2478,7 @@ class FileView(QWidget):
         return parent if parent != self.path else ""
 
     def go_root(self) -> None:
-        if self.path != COMPUTER_PATH and not is_results(self.path):
+        if self.path != COMPUTER_PATH and not is_virtual(self.path):
             self.navigate(remote.root(self.path) if remote.is_remote(self.path) else root_of(self.path))
 
     def go_home(self) -> None:
@@ -2554,7 +2554,7 @@ class FileView(QWidget):
     def _read_git_states(self) -> None:
         """En segundo plano, como `git status`: cada vez que se lee la carpeta, también al cambiar algo en ella."""
         path, configured = self.path, self.git_program
-        if (not self.model.git_marks or remote.is_remote(path) or path == COMPUTER_PATH or is_results(path)
+        if (not self.model.git_marks or remote.is_remote(path) or path == COMPUTER_PATH or is_virtual(path)
                 or archive.split_archive_path(path) is not None):
             self.model.set_git_states(None)
             return
@@ -2576,7 +2576,7 @@ class FileView(QWidget):
         """Lee en segundo plano el estado local de qBittorrent para los archivos de esta carpeta."""
         path, custom_dir = self.path, self.qbittorrent_dir
         needed = force or self.model.torrent_marks or "torrent_complete" in self.model.content_types
-        if (not needed or remote.is_remote(path) or path == COMPUTER_PATH or is_results(path)
+        if (not needed or remote.is_remote(path) or path == COMPUTER_PATH or is_virtual(path)
                 or archive.split_archive_path(path) is not None):
             self.model.set_torrent_states(None)
             return
@@ -2596,7 +2596,7 @@ class FileView(QWidget):
     def select_torrent(self, mode: str = "complete") -> int:
         """Selecciona los archivos/carpetas de torrent completados (o incompletos) en esta carpeta."""
         path = self.path
-        if (not path or remote.is_remote(path) or path == COMPUTER_PATH or is_results(path)
+        if (not path or remote.is_remote(path) or path == COMPUTER_PATH or is_virtual(path)
                 or archive.split_archive_path(path) is not None):
             return 0
         # Leer en el momento por si las marcas estaban desactivadas o acaban de cambiar en disco.
@@ -2620,7 +2620,7 @@ class FileView(QWidget):
     # --- formato de cada carpeta: vista, orden y columnas ---
     @staticmethod
     def _formattable(path: str) -> bool:
-        return bool(path) and path != COMPUTER_PATH and not is_results(path)
+        return bool(path) and path != COMPUTER_PATH and not is_virtual(path)
 
     def _remembers(self, path: str) -> bool:
         return self.folder_views is not None and self._formattable(path)
@@ -2818,7 +2818,7 @@ class FileView(QWidget):
             self.refresh(resort=True)  # lo que aparece debe ir en su sitio, no al final
 
     def set_flat(self, value: bool) -> None:
-        if value != self.flat and self.path != COMPUTER_PATH and not is_results(self.path) and archive.split_archive_path(self.path) is None:
+        if value != self.flat and self.path != COMPUTER_PATH and not is_virtual(self.path) and archive.split_archive_path(self.path) is None:
             self.flat = value
             self.refresh(resort=True)
 
@@ -3085,9 +3085,9 @@ class FileView(QWidget):
                 hidden.add(key)
                 used -= column_width
         else:
-            hidden = {"free", "used", "filesystem"} | ({"attrs", "type"} if is_results(self.path) else {"location"})
+            hidden = {"free", "used", "filesystem"} | ({"attrs", "type"} if is_virtual(self.path) else {"location"})
             hidden |= {"tags", *folder_formats.METADATA_COLUMNS}  # solo si se eligen
-            if self.chosen_columns is not None and not is_results(self.path):  # las elegidas se ven aunque el panel sea estrecho
+            if self.chosen_columns is not None and not is_virtual(self.path):  # las elegidas se ven aunque el panel sea estrecho
                 hidden -= self.chosen_columns
                 hidden |= {key for key in folder_formats.OPTIONAL_COLUMNS if key not in self.chosen_columns}
             else:

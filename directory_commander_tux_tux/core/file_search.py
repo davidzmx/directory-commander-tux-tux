@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
 
-from . import archive
+from . import archive, file_tags
 from .archive import REMOTE_PREFIXES
 from .i18n import tr
 from . import listing
@@ -32,6 +32,7 @@ UNITS = {"bytes": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 **
 PERIODS = {"minutes": 1, "hours": 60, "days": 60 * 24, "weeks": 60 * 24 * 7, "months": 60 * 24 * 30, "years": 60 * 24 * 365}
 DATE_FIELDS = ("modified", "created", "accessed")
 ATTRIBUTES = ("hidden", "readonly", "system", "archive")
+TAG_OPS = ("ignore", "has", "any", "none")  # lleva esa, lleva alguna, no lleva ninguna
 DEFAULT_COLLECTION = tr("Resultados de la Búsqueda")
 BATCH = 200
 _CHUNK = 1024 * 1024
@@ -61,6 +62,7 @@ def default_state() -> dict:
         "date": {"op": "ignore", "field": "modified", "first": today, "second": today, "amount": 7, "unit": "days"},
         "time": {"op": "ignore", "first": "00:00", "second": "23:59"},
         "size": {"op": "ignore", "first": 1.0, "second": 10.0, "unit": "MB"},
+        "tag": {"op": "ignore", "name": ""},
         "roots": [], "follow": True, "subfolders": True, "archives": False, "quiet": True, "remote_read": False,
         "exclude": default_excludes(), "exclude_hidden": False,
         "advanced": False, "clauses": [],
@@ -277,6 +279,30 @@ def attribute_matches(item: Item, attribute: str) -> bool:
     return {"readonly": "r", "system": "s", "archive": "a"}.get(attribute, "?") in item.attrs
 
 
+def tags_of(item: Item) -> tuple[str, ...]:
+    """Las del archivo; ni los de un servidor ni los de dentro de un comprimido tienen."""
+    store = file_tags.store()
+    if store is None or item.in_archive or not file_tags.can_have_tags(item.path):
+        return ()
+    try:
+        return store.read(item.path)
+    except OSError:
+        return ()
+
+
+def tag_matches(test: dict, item: Item) -> bool:
+    op = test.get("op", "ignore")
+    if op == "ignore" or (op == "has" and not file_tags.clean_name(test.get("name"))):
+        return True
+    tags = tags_of(item)
+    if op == "any":
+        return bool(tags)
+    if op == "none":
+        return not tags
+    wanted = file_tags.clean_name(test.get("name")).casefold()
+    return any(tag.casefold() == wanted for tag in tags)
+
+
 def kind_matches(test: dict, item: Item) -> bool:
     kind = test.get("kind", "all")
     if kind == "files":
@@ -316,6 +342,8 @@ class Search:
             matched = not item.is_dir and size_matches(clause.get("value", {}), item.size)
         elif kind == "attribute":
             matched = attribute_matches(item, clause.get("value", {}).get("attribute", "hidden"))
+        elif kind == "tag":
+            matched = tag_matches({"op": "has", **clause.get("value", {})}, item)
         return matched != bool(clause.get("negate"))
 
     def matches(self, item: Item) -> bool:
@@ -339,6 +367,8 @@ class Search:
         if not time_matches(state["time"], item.modified):
             return False
         if state["size"].get("op", "ignore") != "ignore" and (item.is_dir or not size_matches(state["size"], item.size)):
+            return False
+        if not tag_matches(state.get("tag", {}), item):
             return False
         if self.content_matcher and not _content_matches(item, state["content"], self.content_matcher, self.is_cancelled):
             return False
@@ -1012,6 +1042,8 @@ def build_command(state: dict, folders_to: str | None = None, server: "ServerToo
                 tests += part
         if state["time"].get("op", "ignore") != "ignore":
             checks.append(tr("la hora"))
+        if state.get("tag", {}).get("op", "ignore") != "ignore":
+            checks.append(tr("la etiqueta"))
     if state.get("archives"):
         checks.append(tr("lo que hay dentro de los comprimidos"))
     roots = state.get("roots", []) or ["."]

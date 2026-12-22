@@ -9,9 +9,9 @@ from PySide6.QtCore import QByteArray, QDate, QPoint, QRect, QSize, Qt, QTime, Q
 from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
                                QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTimeEdit, QToolButton, QVBoxLayout, QWidget)
 
-from ..core import file_search
+from ..core import file_search, file_tags
 from ..core.i18n import N_, tr
-from ..core.listing import COMPUTER_PATH, CONTENT_TYPES, get_results, is_results, results_path, set_results, add_results
+from ..core.listing import COMPUTER_PATH, CONTENT_TYPES, get_results, is_results, is_virtual, results_path, set_results, add_results
 from .background import run_bg
 from .spinner import Spinner
 from .folder_picker import FolderPicker
@@ -39,7 +39,9 @@ PERIOD_NAMES = (("minutes", N_("minutos")), ("hours", N_("horas")), ("days", N_(
 DATE_FIELD_NAMES = (("modified", N_("Modificación")), ("created", N_("Creación")), ("accessed", N_("Último acceso")))
 KIND_NAMES = (("all", N_("Todos los archivos y carpetas")), ("files", N_("Solo archivos")), ("folders", N_("Solo carpetas")), ("type", N_("Archivos de un tipo")))
 ATTRIBUTE_NAMES = (("hidden", N_("Oculto")), ("readonly", N_("Solo lectura")), ("system", N_("Sistema")), ("archive", N_("Listo para archivar")))
-CLAUSE_FIELDS = (("name", N_("Nombre del archivo")), ("content", N_("Texto dentro del archivo")), ("kind", N_("Tipo")), ("date", N_("Fecha")), ("time", N_("Hora")), ("size", N_("Tamaño")), ("attribute", N_("Atributo")))
+CLAUSE_FIELDS = (("name", N_("Nombre del archivo")), ("content", N_("Texto dentro del archivo")), ("kind", N_("Tipo")), ("date", N_("Fecha")), ("time", N_("Hora")), ("size", N_("Tamaño")), ("attribute", N_("Atributo")), ("tag", N_("Etiqueta")))
+TAG_OPS = (("ignore", N_("ignorar")), ("has", N_("lleva")), ("any", N_("lleva alguna")), ("none", N_("no lleva ninguna")))
+RULE_TAG_OPS = (("has", N_("lleva")), ("any", N_("lleva alguna")))  # en una regla, «No coincide» ya da la vuelta
 
 
 def _combo(options, parent=None) -> QComboBox:
@@ -399,6 +401,63 @@ class _AttributeEditor(QWidget):
         _choose(self.attribute, state.get("attribute"))
 
 
+class _TagNames(QComboBox):
+    """Las etiquetas definidas, puestas al día cada vez que se abre la lista; también se puede escribir una que llegó de otro programa."""
+
+    defined = staticmethod(lambda: [tag["name"] for tag in file_tags.DEFAULT_TAGS])  # lo cambia el panel, con su configuración
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setMinimumContentsLength(12)
+        self.refresh()
+
+    def refresh(self) -> None:
+        text = self.currentText()
+        self.blockSignals(True)
+        self.clear()
+        self.addItems(_TagNames.defined())
+        self.setEditText(text)
+        self.blockSignals(False)
+
+    def showPopup(self) -> None:
+        self.refresh()
+        super().showPopup()
+
+
+class _TagEditor(QWidget):
+    changed = Signal()
+
+    def __init__(self, in_rule: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.op = _combo(RULE_TAG_OPS if in_rule else TAG_OPS)
+        self.name = _TagNames()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.op)
+        row.addWidget(self.name)
+        row.addStretch(1)
+        self.op.currentIndexChanged.connect(self._shape)
+        self.op.currentIndexChanged.connect(lambda _i: self.changed.emit())
+        self.name.currentTextChanged.connect(lambda _t: self.changed.emit())
+        if not in_rule:
+            self.name.setEditText(next(iter(_TagNames.defined()), ""))
+        self._shape()
+
+    def _shape(self) -> None:
+        self.name.setVisible(self.op.currentData() == "has")
+
+    def state(self) -> dict:
+        return {"op": self.op.currentData(), "name": file_tags.clean_name(self.name.currentText())}
+
+    def set_state(self, state: dict) -> None:
+        _choose(self.op, state.get("op"))
+        if state.get("name"):
+            self.name.setEditText(state["name"])
+        self._shape()
+
+
 class _Rule(QFrame):
     """Una regla del modo avanzado: cómo se une a la anterior, si debe coincidir o no, qué se mira y con qué valor."""
 
@@ -412,7 +471,7 @@ class _Rule(QFrame):
         self.negate = _combo(((False, N_("Coincide")), (True, N_("No coincide"))))
         self.field = _combo(CLAUSE_FIELDS)
         self.editors = {"name": _TextEditor(), "content": _TextEditor(True), "kind": _KindEditor(), "date": _DateEditor(), "time": _TimeEditor(),
-                        "size": _SizeEditor(), "attribute": _AttributeEditor()}
+                        "size": _SizeEditor(), "attribute": _AttributeEditor(), "tag": _TagEditor(True)}
         blank = file_search.default_state()
         self.editors["name"].set_state(blank["name"])  # una regla nueva compara como las casillas de siempre
         self.editors["content"].set_state(blank["content"])
@@ -596,6 +655,8 @@ class FindPanel(QWidget):
         self.date_filter = _DateEditor()
         self.time_filter = _TimeEditor()
         self.size_filter = _SizeEditor()
+        _TagNames.defined = staticmethod(lambda: [tag["name"] for tag in file_tags.clean(self.config.get(file_tags.KEY, file_tags.DEFAULT_TAGS))])
+        self.tag_filter = _TagEditor()
         simple = QWidget()
         self.pattern.setPlaceholderText(tr("Parte del nombre o un patrón. Ejemplo: informe o *.pdf"))
         self.content.box.lineEdit().setPlaceholderText(tr("Lo que está escrito dentro de los archivos. Tarda más, porque hay que abrirlos"))
@@ -617,7 +678,7 @@ class FindPanel(QWidget):
         flow = FlowLayout(limits)
         flow.setContentsMargins(0, 0, 0, 0)
         flow.setSpacing(FLOW_SPACING)
-        for label, widget in ((tr("Fecha:"), self.date_filter), (tr("Hora:"), self.time_filter), (tr("Tamaño:"), self.size_filter)):
+        for label, widget in ((tr("Fecha:"), self.date_filter), (tr("Hora:"), self.time_filter), (tr("Tamaño:"), self.size_filter), (tr("Etiqueta:"), self.tag_filter)):
             pair = QWidget()
             pair_row = QHBoxLayout(pair)
             pair_row.setContentsMargins(0, 0, 0, 0)
@@ -725,11 +786,11 @@ class FindPanel(QWidget):
         self.go.clicked.connect(self._go_clicked)
         self.name.box.lineEdit().returnPressed.connect(self.start)
         self.content.box.lineEdit().returnPressed.connect(self.start)
-        for editor in (self.name, self.content, self.kind_filter, self.date_filter, self.time_filter, self.size_filter, self.rules, self.roots, self.excludes):
+        for editor in (self.name, self.content, self.kind_filter, self.date_filter, self.time_filter, self.size_filter, self.tag_filter, self.rules, self.roots, self.excludes):
             editor.changed.connect(self._options_changed)
         for box in (self.subfolders, self.archives, self.quiet, self.remote_read, self.clear, self.advanced):
             box.toggled.connect(lambda _checked: self._options_changed())
-        for editor in (self.date_filter, self.time_filter, self.size_filter, self.rules, self.roots, self.excludes):
+        for editor in (self.date_filter, self.time_filter, self.size_filter, self.tag_filter, self.rules, self.roots, self.excludes):
             editor.changed.connect(self.check_room)  # los que cambian de alto; lo que se escribe, no
         self.set_state(file_search.merged_state(self.config.get("find_state")))
         self.sync_source()
@@ -804,16 +865,17 @@ class FindPanel(QWidget):
             clauses.append({"join": "and", "negate": False, "field": "content", "value": state["content"]})
         if state["kind"]["kind"] != "all":
             clauses.append({"join": "and", "negate": False, "field": "kind", "value": state["kind"]})
-        for key in ("date", "time", "size"):
+        for key in ("date", "time", "size", "tag"):
             if state[key]["op"] != "ignore":
-                clauses.append({"join": "and", "negate": False, "field": key, "value": state[key]})
+                clauses.append({"join": "and", "negate": state[key]["op"] == "none", "field": key,
+                                 "value": {**state[key], "op": "any"} if key == "tag" and state[key]["op"] == "none" else state[key]})
         self.rules.set_state(clauses or [{"field": "name"}])
 
     # ---------------------------------------------------------------- estado
     def state(self) -> dict:
         target_roots = self.roots.values
         return {"name": self.name.state(), "content": self.content.state(), "kind": self.kind_filter.state(), "date": self.date_filter.state(), "time": self.time_filter.state(),
-                "size": self.size_filter.state(), "roots": list(target_roots), "follow": self.follow_source, "subfolders": self.subfolders.isChecked(),
+                "size": self.size_filter.state(), "tag": self.tag_filter.state(), "roots": list(target_roots), "follow": self.follow_source, "subfolders": self.subfolders.isChecked(),
                 "archives": self.archives.isChecked(), "quiet": self.quiet.isChecked(), "remote_read": self.remote_read.isChecked(), "exclude": list(self.excludes.values), "exclude_hidden": self.exclude_hidden,
                 "advanced": self.advanced.isChecked(), "clauses": self.rules.state(), "target": self.target.currentData(),
                 "collection": self.collection.currentText().strip() or file_search.DEFAULT_COLLECTION, "clear": self.clear.isChecked()}
@@ -826,6 +888,7 @@ class FindPanel(QWidget):
         self.date_filter.set_state(state["date"])
         self.time_filter.set_state(state["time"])
         self.size_filter.set_state(state["size"])
+        self.tag_filter.set_state(state["tag"])
         self.follow_source = bool(state["follow"])
         self.roots.set_values(state["roots"], notify=False)
         self.subfolders.setChecked(bool(state["subfolders"]))
@@ -891,7 +954,7 @@ class FindPanel(QWidget):
     def sync_source(self) -> None:
         """Con «seguir al panel activo», la primera ruta es la del panel. Los resultados y «Este equipo» no son carpetas en las que buscar."""
         path = self._get_source()
-        if path and not is_results(path) and path != COMPUTER_PATH:
+        if path and not is_virtual(path) and path != COMPUTER_PATH:
             self._last_folder = path
         if not self.follow_source or not self._last_folder or self.roots.values == [self._last_folder]:
             return
@@ -1007,6 +1070,7 @@ class FindPanel(QWidget):
         self.date_filter.set_state(blank["date"])
         self.time_filter.set_state(blank["time"])
         self.size_filter.set_state(blank["size"])
+        self.tag_filter.set_state(blank["tag"])
 
     # ---------------------------------------------------------------- buscar
     def _go_clicked(self) -> None:

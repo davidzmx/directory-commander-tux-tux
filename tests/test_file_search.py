@@ -291,6 +291,45 @@ def test_rule_on_size_and_date(tree):
     assert names_of(run_search(state)) == ["mascota_sub.jpg"]
 
 
+@pytest.fixture
+def tagged(tree, tmp_path):
+    """«Importante» en dos archivos y «Revisado» en otro, en la lista propia (como en Windows)."""
+    from directory_commander_tux_tux.core import file_tags
+    store = file_tags.use(str(tmp_path / "file_tags.json"), use_xattr=False)
+    store.add([str(tree / "nota.txt"), str(tree / "sub" / "dentro" / "hondo.txt")], "Importante")
+    store.add([str(tree / "camión.txt")], "Revisado")
+    yield tree
+    file_tags.use(None)
+
+
+@pytest.mark.parametrize("tag, expected", [
+    ({"op": "has", "name": "importante"}, ["hondo.txt", "nota.txt"]),  # sin mirar mayúsculas
+    ({"op": "any"}, ["camión.txt", "hondo.txt", "nota.txt"]),
+    ({"op": "has", "name": "Personal"}, []),
+])
+def test_tag(tagged, tag, expected):
+    assert names_of(run_search(spec(tagged, tag=tag))) == expected
+
+
+def test_without_tags_and_combined_with_the_name(tagged):
+    untagged = names_of(run_search(spec(tagged, tag={"op": "none"}, kind={"kind": "files"})))
+    assert "nota.txt" not in untagged and "camión.txt" not in untagged and "mascota.png" in untagged
+    assert names_of(run_search(spec(tagged, tag={"op": "has", "name": "Importante"}, name={"text": "hondo"}))) == ["hondo.txt"]
+    assert names_of(run_search(spec(tagged, tag={"op": "any"}, archives=True, name={"text": "mascota_zip"}))) == []  # dentro de un comprimido no hay
+
+
+def test_rule_on_tag(tagged):
+    state = spec(tagged, advanced=True, clauses=[clause("tag", {"op": "has", "name": "Importante"}), clause("tag", {"op": "has", "name": "Revisado"}, join="or")])
+    assert names_of(run_search(state)) == ["camión.txt", "hondo.txt", "nota.txt"]
+    state = spec(tagged, advanced=True, clauses=[clause("kind", {"kind": "files"}), clause("tag", {"op": "any"}, negate=True), clause("name", query("txt"))])
+    assert names_of(run_search(state)) == ["mascota_excluida.txt", "mascota_oculta.txt"]
+
+
+def test_find_cannot_check_tags():
+    command = build_command(spec("/x", tag={"op": "any"}))
+    assert "la etiqueta" in command.python_checks
+
+
 def test_without_rules_everything_matches(tree):
     assert run_search(spec(tree, advanced=True, clauses=[])).paths
 

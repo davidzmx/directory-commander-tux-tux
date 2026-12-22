@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QFileIconProvider, QFrame, QHeaderView, QStyle, Q
                                QTreeWidgetItemIterator)
 
 from ..core import devices as storage, favorites as favorites_tree, folder_colors, remote
-from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, compact_size, format_percent, format_size, has_computer_view, is_results, list_dir
+from ..core.listing import COMPUTER_LABEL, COMPUTER_PATH, _is_hidden, compact_size, format_percent, format_size, has_computer_view, collection_name, collection_path, is_collection, is_virtual, list_dir
 from ..core.platform_utils import home_dir
 from . import theme
 from . import drive_watch
@@ -211,6 +211,7 @@ class FolderTree(QTreeWidget):
     deviceActivated = Signal(str)  # un dispositivo sin montar: hay que montarlo antes de mostrarlo
     deviceMenuRequested = Signal(str, QPoint)  # el dispositivo y dónde va su menú
     zoomRequested = Signal(int)
+    collectionMenuRequested = Signal(str, QPoint)  # clic derecho en una colección (su nombre) o en la sección («»)
     folderMenuRequested = Signal(str, QPoint)  # clic derecho en una carpeta: su ruta y dónde va el menú  # Ctrl + rueda: 1, más grande; -1, más pequeño
 
     def __init__(self, show_hidden: bool = False, parent=None) -> None:
@@ -305,6 +306,9 @@ class FolderTree(QTreeWidget):
                     self._node(self.home_item, label, os.path.normpath(path), _icons.icon(QFileInfo(path)))
         self.favorites_item = self._node(self, tr("Favoritos"), "", themed("favorites"), has_children=False)
         self.favorites_item.setData(0, LOADED_ROLE, True)
+        self.collections_item = self._node(self, tr("Colecciones"), "", themed("collection"), has_children=False)
+        self.collections_item.setData(0, LOADED_ROLE, True)
+        self.collections_item.setHidden(True)  # hasta que haya alguna
         if on_windows:
             self.root_item = self._node(self, COMPUTER_LABEL, COMPUTER_PATH, _icons.icon(QFileIconProvider.IconType.Computer))
         else:
@@ -316,7 +320,7 @@ class FolderTree(QTreeWidget):
             item.setExpanded(True)
 
     def _sections(self) -> list[QTreeWidgetItem]:
-        return [item for item in (self.home_item, self.favorites_item, self.root_item, self.devices_item) if item is not None]
+        return [item for item in (self.home_item, self.favorites_item, self.collections_item, self.root_item, self.devices_item) if item is not None]
 
     def set_devices(self, found: list[storage.Device]) -> None:
         """Los dispositivos, conservando los elementos que siguen ahí: así no se pliega lo que se había desplegado."""
@@ -374,8 +378,24 @@ class FolderTree(QTreeWidget):
     def apply_icons(self) -> None:
         self.home_item.setIcon(0, themed("home"))
         self.favorites_item.setIcon(0, themed("favorites"))
+        collection = themed("collection")
+        self.collections_item.setIcon(0, collection)
+        for index in range(self.collections_item.childCount()):
+            self.collections_item.child(index).setIcon(0, collection)
         if not has_computer_view():
             self.root_item.setIcon(0, themed("drive"))
+
+    def set_collections(self, names: list[str]) -> None:
+        """Una por colección; un clic la abre en el panel. Sin ninguna, la sección no se ve."""
+        section = self.collections_item
+        section.takeChildren()
+        for name in names:
+            item = self._node(section, name, collection_path(name), themed("collection"), has_children=False)
+            item.setData(0, LOADED_ROLE, True)
+            item.setToolTip(0, tr("Colección: archivos de distintas carpetas. Suelta aquí para añadir"))
+        section.setHidden(not names)
+        self._set_indicator(section, bool(names))
+        section.setExpanded(True)
 
     def set_favorites(self, nodes: list[dict]) -> None:
         self.favorites_item.takeChildren()
@@ -576,7 +596,8 @@ class FolderTree(QTreeWidget):
 
     def _drop_target(self, event) -> QTreeWidgetItem | None:
         item = self.itemAt(event.position().toPoint())
-        return item if item is not None and os.path.isdir(item.data(0, PATH_ROLE) or "") else None
+        path = item.data(0, PATH_ROLE) or "" if item is not None else ""
+        return item if item is not None and (os.path.isdir(path) or is_collection(path)) else None
 
     def dragEnterEvent(self, event) -> None:
         if self._decider.enter(event):
@@ -635,7 +656,10 @@ class FolderTree(QTreeWidget):
     def contextMenuEvent(self, event) -> None:
         item = self.itemAt(event.pos())
         path = item.data(0, PATH_ROLE) if item is not None else ""
-        if item is not None and item.data(0, DEVICE_ROLE):
+        if item is not None and (item is self.collections_item or is_collection(path)):
+            self.setCurrentItem(item)
+            self.collectionMenuRequested.emit(collection_name(path), event.globalPos())
+        elif item is not None and item.data(0, DEVICE_ROLE):
             self.deviceMenuRequested.emit(item.data(0, DEVICE_ROLE), event.globalPos())
         elif path and path != COMPUTER_PATH and not item.isDisabled():
             self.setCurrentItem(item)
@@ -669,7 +693,7 @@ class FolderTree(QTreeWidget):
         """Despliega hasta `path` en la sección de unidades y lo marca. Lo más reciente manda:
         si se navega a otro sitio mientras tanto, el recorrido anterior se abandona."""
         self._sync_token += 1
-        if is_results(path):
+        if is_virtual(path):
             return  # no es una carpeta: el árbol se queda donde estaba
         if remote.is_remote(path):
             self._show_server(remote.root(path))

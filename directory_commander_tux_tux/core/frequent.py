@@ -9,7 +9,7 @@ import os
 
 from . import archive, favorites
 from .i18n import N_
-from .listing import COMPUTER_PATH, is_results
+from .listing import COMPUTER_PATH, is_virtual as is_virtual_listing
 
 DEFAULT_RECENT = {"enabled": True, "max": 10, "virtual": True, "skip_transit": True}
 MAX_RECENT_LIMIT = 1000
@@ -71,7 +71,7 @@ def normalize_smart(raw) -> dict:
 
 
 def is_virtual(path: str) -> bool:
-    return path == COMPUTER_PATH or is_results(path) or path.startswith(archive.REMOTE_PREFIXES) or archive.is_inside_archive(path)
+    return path == COMPUTER_PATH or is_virtual_listing(path) or path.startswith(archive.REMOTE_PREFIXES) or archive.is_inside_archive(path)
 
 
 def is_excluded(path: str, exclude: list[dict]) -> bool:

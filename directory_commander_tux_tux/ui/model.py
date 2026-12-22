@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QFileIconProvider
 
 from ..core import ai_metadata, archive, file_metadata, file_styles, file_tags, file_type_colors, folder_colors, fsops, git_tools, media_info, qbittorrent, remote, windows_shell
 from ..core.drives import DRIVE_GROUPS
-from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_results, list_dir, matches_content_type, matches_filter,
+from ..core.listing import (COMPUTER_PATH, Entry, format_size, format_time, has_visible_entries, is_virtual, list_dir, matches_content_type, matches_filter,
                             sort_entries)
 from . import clipboard, pdf_render, theme
 from .background import run_bg
@@ -565,7 +565,7 @@ class FileModel(QAbstractTableModel):
         key = self._sort_key(column)
         folders = self._folder_order(path)
         self.show_hidden = show_hidden
-        self.can_expand = self.expandable and not flat and not is_results(path)
+        self.can_expand = self.expandable and not flat and not is_virtual(path)
         if path != self.path:
             self.checked.clear()
         if path != self.path or flat:
@@ -979,8 +979,14 @@ class FileModel(QAbstractTableModel):
             background = self.style_background(entry) if column == "name" else None
             return QColor(background) if background else None
         if role == Qt.ItemDataRole.FontRole:
+            if entry.missing:  # de una colección, y ya no está donde se guardó: tachado
+                font = QFont(self.style_font(entry) or QFont())
+                font.setStrikeOut(True)
+                return font
             return self.style_font(entry) if column == "name" or self.styles_whole_row else None
         if role == Qt.ItemDataRole.ForegroundRole:
+            if entry.missing:
+                return QColor(theme.current().dim)
             styled = self.style_color(entry, column == "name") if column == "name" or self.styles_whole_row else None
             if styled:
                 return QColor(styled)
@@ -1004,6 +1010,8 @@ class FileModel(QAbstractTableModel):
                     extra.append(generation_text(marks))
                 if t_state is not None:
                     extra.append(torrent_text(t_state))
+                if entry.missing:
+                    extra.append(tr("Ya no está aquí: se movió o se borró fuera del programa. Clic derecho para buscar dónde está o quitarlo"))
                 return entry.path + ("\n" + "\n".join(extra) if extra else "")
             if column == "used" and entry.used_fraction is not None:
                 return tr("{value:.1f} % usado", value=entry.used_fraction * 100)

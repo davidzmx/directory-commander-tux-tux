@@ -312,6 +312,28 @@ def test_kind_filter(window):
     assert panel.kind_filter.content_type.isEnabled()
 
 
+def test_tag_filter(window, tree):
+    from directory_commander_tux_tux.core import file_tags
+    file_tags.store().add([str(tree / "izq" / "nota.txt"), str(tree / "izq" / "sub" / "mascota2.txt")], "Importante")
+    window.config[file_tags.KEY] = [*file_tags.DEFAULT_TAGS, {"name": "Viaje", "color": "#123456", "icon": ""}]
+    panel = window.find_panel
+    editor = panel.tag_filter
+    assert editor.op.currentData() == "ignore" and editor.name.isHidden()
+    editor.op.setCurrentIndex(editor.op.findData("has"))
+    assert not editor.name.isHidden()
+    editor.name.refresh()
+    assert "Viaje" in [editor.name.itemText(i) for i in range(editor.name.count())]  # las de las preferencias, al día
+    editor.name.setEditText("Importante")
+    assert names(search(window)) == ["mascota2.txt", "nota.txt"]
+    editor.op.setCurrentIndex(editor.op.findData("none"))
+    panel.kind_filter.kind.setCurrentIndex(panel.kind_filter.kind.findData("files"))
+    assert names(search(window, "*.txt")) == ["otro.txt"]
+    panel.advanced.setChecked(True)  # «no lleva ninguna» pasa a una regla que no coincide con «lleva alguna»
+    rule = next(rule for rule in panel.rules.rules if rule.state()["field"] == "tag")
+    assert rule.state()["negate"] is True and rule.state()["value"]["op"] == "any"
+    assert names(search(window)) == ["otro.txt"]
+
+
 # ---- modo avanzado ----
 
 def test_advanced_starts_from_what_was_written(window):

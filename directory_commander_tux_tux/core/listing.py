@@ -22,6 +22,7 @@ _DIGITS = re.compile(r"(\d+)")
 # Windows: si esta ruta llegara por error a una operación de archivos, fallaría sin crear nada.
 COMPUTER_PATH = "<computer>"
 _RESULTS_PREFIX = "<resultados:"
+_COLLECTION_PREFIX = "<colección:"  # una colección guardada (ver file_collections): como los resultados, pero permanente
 _results: dict[str, list[str]] = {}  # las colecciones de resultados de búsqueda: no se guardan al salir
 _remote_entries: dict[str, "Entry"] = {}  # lo encontrado en un servidor, por ruta: ver `remember_remote_entry`
 COMPUTER_LABEL = tr("Este equipo")
@@ -66,7 +67,7 @@ def location_label(path: str) -> str:
     if path.startswith(REMOTE_PREFIXES):
         from . import remote
         return remote.label(path)
-    return COMPUTER_LABEL if path == COMPUTER_PATH else results_name(path) or path
+    return COMPUTER_LABEL if path == COMPUTER_PATH else results_name(path) or collection_name(path) or path
 
 
 def results_path(name: str) -> str:
@@ -94,6 +95,31 @@ def add_results(name: str, paths: list[str]) -> None:
     current = _results.setdefault(results_name(results_path(name)), [])
     known = set(current)
     current.extend(path for path in paths if path not in known)
+
+
+def collection_path(name: str) -> str:
+    return f"{_COLLECTION_PREFIX}{name}>"
+
+
+def is_collection(path: str) -> bool:
+    return isinstance(path, str) and path.startswith(_COLLECTION_PREFIX) and path.endswith(">")
+
+
+def collection_name(path: str) -> str:
+    """El nombre de la colección guardada. Vacío si esa ruta no es una."""
+    return path[len(_COLLECTION_PREFIX):-1] if is_collection(path) else ""
+
+
+def is_virtual(path: str) -> bool:
+    """Unos resultados de búsqueda o una colección: muestran archivos de cualquier sitio, pero no son una carpeta (no se crea nada dentro,
+    no se copia en ella, el árbol no la sigue)."""
+    return is_results(path) or is_collection(path)
+
+
+def collection_exists(path: str) -> bool:
+    from . import file_collections
+    store = file_collections.registered()
+    return is_collection(path) and store is not None and store.find(collection_name(path)) is not None
 
 
 def results_exist(path: str) -> bool:
@@ -198,6 +224,7 @@ class Entry:
     drive_kind: str = ""
     is_group: bool = False  # título de un grupo en la lista, no un elemento real
     in_archive: bool = False  # está dentro de un comprimido: se puede ver y copiar, pero no cambiar
+    missing: bool = False  # de una colección: ya no está donde se guardó (se movió o se borró fuera del programa)
     natkey: tuple = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
@@ -274,6 +301,8 @@ def list_dir(path: str, show_hidden: bool = False, flat: bool = False, is_cancel
         return list_drives()
     if is_results(path):
         return _list_results(results_name(path))
+    if is_collection(path):
+        return _list_collection(collection_name(path))
     if path.startswith(REMOTE_PREFIXES):
         from . import remote
         return remote.list_remote(path, show_hidden)
@@ -293,6 +322,22 @@ def list_dir(path: str, show_hidden: bool = False, flat: bool = False, is_cancel
                 continue
             if show_hidden or not entry.hidden:
                 entries.append(entry)
+    return entries
+
+
+def _list_collection(name: str) -> list[Entry]:
+    """Lo de una colección. Lo que ya no está se devuelve marcado (`missing`), no se quita: así se puede buscar adónde fue. Los ocultos se
+    ven siempre: se añadieron a propósito."""
+    from . import file_collections
+    store = file_collections.registered()
+    if store is None or store.find(name) is None:
+        raise FileNotFoundError(tr("No existe la colección «{name}»", name=name))
+    entries = []
+    for path in store.paths(name):
+        try:
+            entries.append(entry_from_path(path))
+        except (OSError, ValueError):
+            entries.append(Entry(os.path.basename(path.rstrip("/\\")) or path, path, False, missing=True))
     return entries
 
 
