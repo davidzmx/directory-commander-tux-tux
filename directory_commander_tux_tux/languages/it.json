@@ -2713,6 +2713,10 @@
     "Cuanto más alto, más fuerte se oye lo que suena bajo, y más se comprimen los momentos fuertes": "Più è alto, più si sente forte ciò che è basso, e più vengono compressi i momenti forti",
     "Volumen por encima del 100 %": "Volume oltre il 100 %",
     "Volumen por encima del 100 %: desactivado": "Volume oltre il 100 %: disattivato",
-    "Volumen por encima del 100 %: hasta el {percent} %": "Volume oltre il 100 %: fino al {percent} %"
+    "Volumen por encima del 100 %: hasta el {percent} %": "Volume oltre il 100 %: fino al {percent} %",
+    "WebDAV: navegador y carpeta montada, sin cifrar": "WebDAV: browser e cartella montata, non cifrato",
+    "WebDAV no cifra los archivos: viajan a la vista de cualquiera que esté en la red (la contraseña no). Úsalo solo en una red de confianza.": "WebDAV non cifra i file: chiunque sia in rete può vederli (la password no). Usalo solo in una rete affidabile.",
+    "En el navegador del móvil o de la tele, abre la dirección. Para montarla como carpeta: en Dolphin, webdav:// en lugar de http://; en Windows, «Conectar a unidad de red»; en el Finder de macOS, «Conectarse al servidor».": "Nel browser del telefono o della TV, apri l'indirizzo. Per montarla come cartella: in Dolphin, webdav:// invece di http://; in Windows, «Connetti unità di rete»; nel Finder di macOS, «Connessione al server».",
+    "Windows, como cliente, no baja por WebDAV archivos de más de unos 50 MB salvo que se cambie un ajuste de su registro (FileSizeLimitInBytes del servicio WebClient). El navegador no tiene ese límite.": "Windows, come client, per impostazione predefinita non scarica via WebDAV file più grandi di circa 50 MB: è un'impostazione del suo registro (FileSizeLimitInBytes del servizio WebClient). Il browser non ha questo limite."
   }
 }

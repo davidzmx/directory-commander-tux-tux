@@ -20,7 +20,8 @@ from ..core.share_server import PROFILES_KEY, Share, ShareProfile, ShareSettings
 
 VIEW_KEY = "share_view"  # dónde se ven las carpetas compartidas: "panel", el panel lateral, o "window", una ventana aparte
 DEFAULTS_KEY = "share_defaults"  # el protocolo y el usuario de la última vez. Escribir no se recuerda: cada vez empieza en solo lectura
-_PROTOCOL_LABELS = (("sftp", N_("SFTP (cifrado)")), ("ftp", N_("FTP sin cifrar")))
+_PROTOCOL_LABELS = (("sftp", N_("SFTP (cifrado)")), ("ftp", N_("FTP sin cifrar")),
+                    ("webdav", N_("WebDAV: navegador y carpeta montada, sin cifrar")))
 QR_MODULE_PIXELS = 5
 FOLDER_LABEL_WIDTH = 420
 LOG_LINES = 200
@@ -75,6 +76,8 @@ def local_addresses() -> list[str]:
 
 def share_url(share: Share, ip: str, anonymous: bool = False) -> str:
     settings = share.settings
+    if settings.protocol == "webdav":  # la del navegador, que también sirve para montarla en Windows y macOS; el usuario lo pide él
+        return f"http://{ip}:{settings.port}/"
     user = "" if anonymous else f"{settings.user}@"
     return f"{settings.protocol}://{user}{ip}:{settings.port}"
 
@@ -204,8 +207,8 @@ class ShareDialog(QDialog):
         while port in self._taken_ports:
             port += share_server.PASSIVE_PORTS + 1
         self.port.setValue(port if self.editing else share_server.free_port(port))
-        self.anonymous.setVisible(key == "ftp")
-        if key != "ftp":
+        self.anonymous.setVisible(key in share_server.ANONYMOUS_PROTOCOLS)
+        if key not in share_server.ANONYMOUS_PROTOCOLS:
             self.anonymous.setChecked(False)
         self._update_notice()
 
@@ -216,7 +219,7 @@ class ShareDialog(QDialog):
         if password:
             self.password.setText(password)
         self.writable.setChecked(profile.writable)
-        self.anonymous.setChecked(profile.anonymous and profile.protocol == "ftp")
+        self.anonymous.setChecked(profile.anonymous and profile.protocol in share_server.ANONYMOUS_PROTOCOLS)
 
     def _profile_chosen(self) -> None:
         name = self.chosen.currentData()
@@ -229,6 +232,8 @@ class ShareDialog(QDialog):
         lines = []
         if self._key() == "ftp":
             lines.append(tr("FTP no cifra: la contraseña y los archivos viajan a la vista de cualquiera que esté en la red. Úsalo solo en una red de confianza."))
+        if self._key() == "webdav":
+            lines.append(tr("WebDAV no cifra los archivos: viajan a la vista de cualquiera que esté en la red (la contraseña no). Úsalo solo en una red de confianza."))
         if self.writable.isChecked():
             lines.append(tr("Quien tenga la contraseña podrá cambiar y borrar los archivos de esta carpeta."))
         if self.anonymous.isChecked():
@@ -579,6 +584,12 @@ class SharesPanel(QWidget):
                  tr("Usuario: {user}", user=settings.user), tr("Contraseña: {password}", password=settings.password)]
         if settings.anonymous:
             lines.append(tr("También se puede entrar sin contraseña (anónimo), solo para ver y descargar"))
+        if settings.protocol == "webdav":
+            lines.append(tr("En el navegador del móvil o de la tele, abre la dirección. Para montarla como carpeta: en Dolphin, webdav:// en lugar de "
+                            "http://; en Windows, «Conectar a unidad de red»; en el Finder de macOS, «Conectarse al servidor»."))
+            if sys.platform == "win32":
+                lines.append(tr("Windows, como cliente, no baja por WebDAV archivos de más de unos 50 MB salvo que se cambie un ajuste de su "
+                                "registro (FileSizeLimitInBytes del servicio WebClient). El navegador no tiene ese límite."))
         if share.fingerprint:  # con huecos invisibles cada pocas letras: si no, una línea tan larga no se parte en un panel estrecho
             breakable = "\u200b".join(share.fingerprint[i:i + 12] for i in range(0, len(share.fingerprint), 12))
             lines.append(tr("Huella del servidor: {fingerprint}", fingerprint=breakable))
@@ -603,7 +614,7 @@ class SharesPanel(QWidget):
         ips = local_addresses()
         for ip in ([self._host_name] if self._host_name and ips else []) + ips:  # el nombre, primero: es el que no cambia
             self.addresses.addItem(share_url(share, ip))
-            if settings.anonymous:
+            if settings.anonymous and settings.protocol != "webdav":  # en WebDAV es la misma dirección
                 self.addresses.addItem(share_url(share, ip, anonymous=True))
         if not ips:
             self.addresses.addItem(tr("Este equipo no está conectado a ninguna red local"))

@@ -1,6 +1,6 @@
 # Compartir una carpeta en la red
 
-Tres planes para que otro equipo o el móvil vean una carpeta de este equipo. El plan 1 (base común, SFTP y FTP) está implementado, salvo FTPS y el código QR sin la biblioteca `segno` (ver «Lo que quedó fuera»). Los planes 2 y 3 están por hacer.
+Tres planes para que otro equipo o el móvil vean una carpeta de este equipo. El plan 1 (base común, SFTP y FTP) está implementado, salvo FTPS y el código QR sin la biblioteca `segno` (ver «Lo que quedó fuera»). El plan 2 (WebDAV) está implementado con un servidor propio, sin dependencias (ver «Cómo quedó»). El plan 3 está por hacer.
 
 Orden recomendado:
 1. **Base común + SFTP y FTP.** SFTP no añade dependencias; FTP usa `pyftpdlib`.
@@ -89,6 +89,17 @@ Peculiaridades de Windows:
 5. En el diálogo de compartir, WebDAV es un protocolo más, con puerto 8080. El QR lleva a la página del navegador.
 6. Pruebas con `http.client`: `PROPFIND`, `GET`, `PUT` rechazado en solo lectura, autenticación, escape con `..` y con enlaces, y `LOCK`. A mano: Dolphin, el navegador del móvil y Windows.
 7. Para después: que el programa también pueda abrir un servidor WebDAV en un panel, como hace con SFTP y FTP.
+
+### Cómo quedó
+
+- **Sin WsgiDAV.** Con sus dependencias eran siete paquetes (dos con partes compiladas). El servidor es propio, `core/share_webdav.py`, sobre `http.server` de la biblioteca estándar.
+- Órdenes: OPTIONS, GET y HEAD (con rangos), PROPFIND (profundidad 0 o 1; la infinita se rechaza como dice la norma), PROPPATCH (aplica la fecha de modificación que manda Windows), PUT (también en trozos), DELETE, MKCOL, COPY, MOVE, LOCK y UNLOCK.
+- Bloqueos: se conceden siempre y no se imponen; se recuerdan para poder refrescarlos.
+- Autenticación: solo Digest (MD5, qop=auth), con nonces firmados que caducan a los cinco minutos; uno viejo se renueva sin contar como fallo. Sin HTTPS de momento.
+- Anónimo: solo para leer, como en FTP; escribir sigue pidiendo la contraseña.
+- Conectados: cada dirección que ha pedido algo en los últimos dos minutos. Echar a alguien cierra sus conexiones y bloquea su dirección cinco minutos.
+- Falta: HTTPS, probarlo con el Explorador de Windows, Dolphin, el Finder y un móvil, y abrir un servidor WebDAV en un panel.
+
 
 ---
 

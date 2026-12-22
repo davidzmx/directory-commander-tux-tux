@@ -1,11 +1,11 @@
-"""Compartir una carpeta en la red por SFTP o FTP, mientras el programa está abierto. Sin Qt, para poder probarlo sin interfaz.
+"""Compartir una carpeta en la red por SFTP, FTP o WebDAV (share_webdav), mientras el programa está abierto. Sin Qt, para poder probarlo sin interfaz.
 
 Lo que protege a quien comparte:
 - Solo se ve la carpeta: toda ruta se resuelve, también los enlaces, y se rechaza la que sale de ella.
 - Solo la red local: se cortan las conexiones que vienen de direcciones que no son privadas.
 - La contraseña se genera al azar y se compara en tiempo constante. Cada fallo hace esperar, y tras MAX_FAILURES la dirección
   queda bloqueada BAN_SECONDS.
-- De serie, solo lectura. El FTP anónimo es siempre de solo lectura.
+- De serie, solo lectura. El acceso anónimo (FTP y WebDAV) es siempre de solo lectura.
 """
 from __future__ import annotations
 
@@ -29,8 +29,9 @@ from typing import Callable
 
 from .config import config_dir
 
-PROTOCOLS = ("sftp", "ftp")
-DEFAULT_PORTS = {"sftp": 2222, "ftp": 2121}
+PROTOCOLS = ("sftp", "ftp", "webdav")
+DEFAULT_PORTS = {"sftp": 2222, "ftp": 2121, "webdav": 8080}
+ANONYMOUS_PROTOCOLS = ("ftp", "webdav")  # los que admiten entrar sin contraseña, solo para leer
 DEFAULT_USER = "invitado"
 PASSIVE_PORTS = 20  # FTP: las conexiones de datos usan los puertos que siguen al de la conexión
 MAX_CLIENTS = 8
@@ -201,7 +202,7 @@ class ShareSettings:
     user: str = DEFAULT_USER
     password: str = ""
     writable: bool = False
-    anonymous: bool = False  # solo FTP; siempre de solo lectura
+    anonymous: bool = False  # FTP y WebDAV; siempre de solo lectura
     host: str = "0.0.0.0"
     local_only: bool = True
 
@@ -226,7 +227,7 @@ class ShareProfile:
 
     def settings(self, folder: str, password: str) -> ShareSettings:
         return ShareSettings(folder, self.protocol, self.port, self.user, password, writable=self.writable,
-                             anonymous=self.anonymous and self.protocol == "ftp")
+                             anonymous=self.anonymous and self.protocol in ANONYMOUS_PROTOCOLS)
 
     def to_dict(self) -> dict:
         return {"name": self.name, "protocol": self.protocol, "port": self.port, "user": self.user,
@@ -250,7 +251,7 @@ def profiles_from(raw) -> list[ShareProfile]:
         user = item.get("user") if isinstance(item.get("user"), str) and item.get("user").strip() else DEFAULT_USER
         seen.add(name.strip().casefold())
         result.append(ShareProfile(name.strip(), protocol, port, user.strip(), item.get("writable") is True,
-                                   item.get("anonymous") is True and protocol == "ftp"))
+                                   item.get("anonymous") is True and protocol in ANONYMOUS_PROTOCOLS))
     return result
 
 
@@ -376,6 +377,9 @@ def create(settings: ShareSettings, on_event: Callable | None = None, key_path: 
     """`key_path`: dónde se guarda la clave del servidor SFTP; si no se da, en la configuración del programa."""
     if settings.protocol == "ftp":
         return FtpShare(settings, on_event)
+    if settings.protocol == "webdav":
+        from .share_webdav import WebDavShare
+        return WebDavShare(settings, on_event)
     return SftpShare(settings, on_event, key_path=key_path)
 
 
