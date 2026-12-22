@@ -317,7 +317,9 @@ def test_the_macos_package_names_and_icon_sizes():
     assert build.APP_BUNDLE == f"{APP_NAME}.app"
     with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as workflow:
         text = workflow.read()
-    assert "macos-arm64.dmg" in text and f"dist/{APP_NAME}.app" in text  # el flujo busca lo que genera build.py
+    # El flujo busca lo que genera build.py: un .dmg por arquitectura, cada uno en una máquina de la suya.
+    assert "macos-$arch.dmg" in text and "for arch in arm64 x86_64" in text and f"dist/{APP_NAME}.app" in text
+    assert "runner: macos-latest\n            arch: arm64" in text and "runner: macos-15-intel\n            arch: x86_64" in text
 
 
 # ------------------------------------------------------------------ los README

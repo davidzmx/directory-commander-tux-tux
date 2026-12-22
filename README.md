@@ -204,6 +204,7 @@ python packaging/build.py all
 | Linux | `…-x86_64.AppImage` | [appimagetool](https://github.com/AppImage/appimagetool) | Se le dan permisos de ejecución y se abre, sin instalar |
 | Linux | `…-linux-portable.tar.gz` | Nada más | Se descomprime en cualquier carpeta |
 | macOS (chip de Apple) | `…-macos-arm64.dmg` | macOS (`iconutil`, `hdiutil`) | Se abre y se arrastra la app a Aplicaciones. Aún en pruebas y sin firma de Apple: la primera vez hay que abrirla con clic derecho → Abrir (o en Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente). No se actualiza sola: solo avisa |
+| macOS (Intel) | `…-macos-x86_64.dmg` | macOS en un Mac Intel (`iconutil`, `hdiutil`) | Igual que el de chip de Apple: se abre y se arrastra la app a Aplicaciones. Aún en pruebas y sin firma de Apple: la primera vez hay que abrirla con clic derecho → Abrir (o en Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente). No se actualiza sola: solo avisa |
 
 También se pueden generar por partes con `exe`, `portable`, `installer` y `appimage`. Al subir una etiqueta `v*` a GitHub, el flujo `.github/workflows/release.yml` genera todos y los publica.
 
