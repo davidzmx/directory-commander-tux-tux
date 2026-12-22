@@ -1,14 +1,12 @@
 name: Paquetes macOS
 # Los .dmg de macOS, aparte de los demás paquetes: GitHub cancela a menudo las tareas de macOS por no tener máquinas libres, y así eso solo
 # pone en rojo este flujo, no el de los paquetes de Windows y Linux. Con una etiqueta v*, añade los .dmg que se hayan podido generar a la
-# versión que publica release.yml, y sus sumas a SHA256SUMS.txt.
+# versión que publica release.yml, y sus sumas a SHA256SUMS.txt. Solo con una etiqueta o a mano (Actions → Paquetes macOS → Run workflow),
+# no en cada push: la falta de máquinas lo dejaba a menudo en rojo sin que nada fallara.
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
-    branches: [main]
 
 permissions:
   contents: write

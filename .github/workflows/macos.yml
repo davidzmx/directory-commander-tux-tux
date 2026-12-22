@@ -1,10 +1,8 @@
 name: macOS
-# macOS aún no está soportado del todo: sus pruebas van en este flujo aparte para ver qué falla sin poner en rojo el CI. Además, GitHub
-# cancela a menudo las tareas de macOS sin empezarlas, por falta de máquinas libres; aquí eso solo pone en rojo este flujo.
+# macOS aún no está soportado del todo: sus pruebas van en este flujo aparte para ver qué falla sin poner en rojo el CI. Solo se lanza a
+# mano (Actions → macOS → Run workflow): GitHub cancela a menudo las tareas de macOS sin empezarlas, por falta de máquinas libres, y en
+# cada push dejaba una ejecución en rojo que no decía nada del código.
 on:
-  push:
-    branches: ["**"]
-  pull_request:
   workflow_dispatch:
 
 jobs:
