@@ -717,19 +717,44 @@ def read_bytes(path: str, limit: int) -> bytes:
         sftp.close()
 
 
+def _once_more_if_dropped(path: str, transfer) -> None:
+    """`transfer(connection)`, y otra vez si la conexión se cayó a mitad: un servidor que corta una conexión callada (o un corte de la red)
+    no debe hacer fallar una copia que, con una conexión nueva, sale bien. Si la conexión sigue viva, el error es de verdad y no se repite."""
+    connection = connection_for(path)
+    try:
+        transfer(connection)
+    except (OSError, EOFError, ConnectionError) as exc:
+        if isinstance(exc, (FileNotFoundError, PermissionError, FileExistsError)) or connection.alive:
+            raise
+        with connection.lock:
+            connection.ensure()
+        transfer(connection)
+    except Exception as exc:  # paramiko avisa de un canal o una conexión cerrados con su propia excepción
+        if connection.alive or exc.__class__.__module__.split(".")[0] != "paramiko":
+            raise
+        with connection.lock:
+            connection.ensure()
+        transfer(connection)
+
+
 def download(path: str, local: str, progress=None) -> None:
     """Lo descarga entero en `local`. `progress(hechos, total)` puede lanzar una excepción para cancelar."""
-    connection = connection_for(path)
-    sftp = connection.new_sftp()
-    try:
-        sftp.get(inner_of(path), local, callback=progress)
-    finally:
-        sftp.close()
+    def transfer(connection) -> None:
+        sftp = connection.new_sftp()
+        try:
+            sftp.get(inner_of(path), local, callback=progress)
+        finally:
+            sftp.close()
+
+    _once_more_if_dropped(path, transfer)
 
 
 def upload(local: str, path: str) -> None:
     """Sube un archivo y sustituye al que haya. Se escribe aparte y se cambia de nombre al final: si se corta, el anterior sigue."""
-    connection = connection_for(path)
+    _once_more_if_dropped(path, lambda connection: _upload_with(connection, local, path))
+
+
+def _upload_with(connection, local: str, path: str) -> None:
     sftp = connection.new_sftp()
     inner = inner_of(path)
     partial = inner + ".detuxpart"
@@ -739,7 +764,7 @@ def upload(local: str, path: str) -> None:
     except BaseException:
         try:
             sftp.remove(partial)
-        except OSError:
+        except Exception:  # con la conexión caída, también falla esto: el error que cuenta es el de la subida
             pass
         raise
     finally:

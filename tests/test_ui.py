@@ -1893,6 +1893,26 @@ def test_tree_updates_when_a_folder_appears(window, tree):
     assert wait_until(lambda: "nueva" not in tree_children(item), 5)
 
 
+def test_a_busy_folder_does_not_delay_the_tree(window, tree, tmp_path):
+    """La carpeta temporal o la de descargas avisan de cambios sin parar: antes, cada aviso volvía a empezar la espera, y el árbol
+    no se actualizaba mientras siguieran llegando."""
+    from PySide6.QtCore import QTimer
+    left, _ = tree
+    window.config["favorites"] = [{"label": "Izq", "path": str(left)}]
+    window._rebuild_favorites_bar()
+    item = window.tree.favorites_item.child(0)
+    item.setExpanded(True)
+    assert wait_until(lambda: tree_children(item) == ["subcarpeta"])
+    busy = QTimer(interval=100, timeout=lambda: window.tree._directory_changed(str(tmp_path / "ocupada")))
+    busy.start()
+    try:
+        (left / "nueva").mkdir()
+        window.tree._directory_changed(str(left))  # el aviso de verdad puede tardar: se da ya, para medir solo la espera
+        assert wait_until(lambda: "nueva" in tree_children(item), 1.5)
+    finally:
+        busy.stop()
+
+
 def test_tree_keeps_expanded_children_on_reload(window, tree):
     left, _ = tree
     (left / "subcarpeta" / "dentro").mkdir()
@@ -3039,6 +3059,23 @@ def media_window(window, tmp_path):
     window.preview.dispose()
 
 
+def seek_paused(player, position: int) -> bool:
+    """En pausa y en esa posición. Con el motor de Windows, pausar al final de un audio lo vuelve a cargar, y un salto pedido mientras
+    se carga se deshace al terminar: se espera a que se asiente y, si aun así vuelve atrás, se pide otra vez."""
+    from PySide6.QtMultimedia import QMediaPlayer
+    player.pause()
+    settled = (QMediaPlayer.MediaStatus.BufferedMedia, QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.EndOfMedia)
+    wait_until(lambda: player.playbackState() == QMediaPlayer.PlaybackState.PausedState and player.mediaStatus() in settled)
+    for _attempt in range(5):
+        player.setPosition(position)
+        if wait_until(lambda: abs(player.position() - position) < 30, timeout=1.0):
+            time.sleep(0.15)
+            QCoreApplication.processEvents()
+            if abs(player.position() - position) < 30:
+                return True
+    return False
+
+
 def loaded(pane):
     return pane.media is not None and pane.media.has_source and pane.media.player.duration() > 0
 
@@ -3115,9 +3152,7 @@ def test_play_button_reopens_a_released_file(media_window):
     win.preview.show_entry(entry_from_path(path))
     assert wait_until(lambda: loaded(win.preview))
     media = win.preview.media
-    media.player.pause()
-    media.player.setPosition(1000)
-    assert wait_until(lambda: media.player.position() >= 900)
+    assert seek_paused(media.player, 1000)  # justo tras cargar, el motor de Windows deshacía el salto, y se reabría desde 0
     win.preview.release_media()
     assert not media.has_source
     media.toggle_play()

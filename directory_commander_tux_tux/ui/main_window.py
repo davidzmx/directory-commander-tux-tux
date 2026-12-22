@@ -216,6 +216,7 @@ MENU_ITEMS = [
 LAYOUT_STATE_VERSION = 2  # súbelo si cambian las barras o paneles de la ventana
 DEFAULT_STYLE_NAME = "Vertical doble panel"
 PANE_BRANCH_POLL_MS = 2000
+TERMINAL_SWITCH_RETRY_MS = 500  # la terminal de un panel que ha ido al servidor o ha vuelto, si estaba ocupada: se reintenta
 HOVER_PREVIEW_MS = 150
 LIST_COLUMN_CHARS = 50  # el ancho máximo de las columnas de la lista, de serie
 DEVICES_POLL_MS = 3000  # un USB que se conecta, o un disco que se monta desde otro programa
@@ -3223,6 +3224,7 @@ class MainWindow(ExtraCommands, QMainWindow):
     def _sync_terminals(self) -> None:
         """Cada terminal sigue a su panel, y la general y las de los paneles que solo la muestran, al activo. Un comprimido o «Este equipo» no son carpetas: se queda en la última."""
         active = self.groups[self.active_side]
+        waiting = False
         for index, terminal in enumerate(self.terminals):
             group = active if index == GENERAL_TERMINAL or index in self._terminal_only else self.groups[index]
             path = group.current.path if group.current is not None else ""
@@ -3233,13 +3235,21 @@ class MainWindow(ExtraCommands, QMainWindow):
             if terminal.session is not None and terminal.server != remote.server_of(path):
                 # Su panel ha pasado de este equipo a un servidor, o al revés: si no está ocupada, la terminal cambia con él.
                 # La general y las de los paneles solo de terminal no: siguen al activo, y perderían lo que tienen a cada cambio.
-                if index != GENERAL_TERMINAL and index not in self._terminal_only and index not in self._terminal_pinned and terminal.ready_for_command():
-                    try:
-                        terminal.restart_in(path)
-                    except OSError as exc:
-                        self._report(tr("No se pudo abrir la terminal: {exc}", exc=exc))
+                if index != GENERAL_TERMINAL and index not in self._terminal_only and index not in self._terminal_pinned:
+                    if terminal.ready_for_command():
+                        try:
+                            terminal.restart_in(path)
+                        except OSError as exc:
+                            self._report(tr("No se pudo abrir la terminal: {exc}", exc=exc))
+                    else:
+                        waiting = True  # ocupada: cambia en cuanto se quede libre, como hace con el cd
                 continue
             terminal.follow(path)
+        if waiting:
+            if getattr(self, "_terminal_switch_timer", None) is None:
+                self._terminal_switch_timer = QTimer(self, singleShot=True, interval=TERMINAL_SWITCH_RETRY_MS)
+                self._terminal_switch_timer.timeout.connect(self._sync_terminals)
+            self._terminal_switch_timer.start()
 
     def _pane_tree_activated(self, side: int, path: str) -> None:
         view = self.groups[side].current

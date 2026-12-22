@@ -16,7 +16,7 @@ from directory_commander_tux_tux.core.fsops import Cancelled, ProgressSink
 from directory_commander_tux_tux.core.media_info import find_tool
 from directory_commander_tux_tux.ui.dialogs import PreferencesDialog
 from directory_commander_tux_tux.ui.waveform_view import WaveformPanel, WaveformView
-from tests.test_ui import app, names, tree, wait_until, window  # noqa: F401 - fixtures
+from tests.test_ui import app, names, seek_paused, tree, wait_until, window  # noqa: F401 - fixtures
 
 FFMPEG = find_tool("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(FFMPEG is None, reason="sin FFmpeg")
@@ -495,7 +495,11 @@ def _viewer_with_audio(window, folder, monkeypatch):
     monkeypatch.setattr(audio_viewer.waveform, "waveform_of", lambda *args: synthetic())
     _open(window, folder, monkeypatch)
     viewer = window._viewers[0]
-    assert wait_until(lambda: viewer.media.player.duration() > 0)
+    from PySide6.QtMultimedia import QMediaPlayer
+    started = (QMediaPlayer.MediaStatus.BufferedMedia, QMediaPlayer.MediaStatus.EndOfMedia)
+    # Hasta que de verdad suena: con el motor de Windows, un salto pedido antes (con la duración ya sabida, cargando o recién cargado)
+    # lo deshace el propio motor al arrancar, y la posición vuelve a 0.
+    assert wait_until(lambda: viewer.media.player.duration() > 0 and viewer.media.player.mediaStatus() in started)
     return viewer, audio_viewer
 
 
@@ -520,12 +524,10 @@ def test_detected_tracks_become_segments(window, audio_folder, monkeypatch):
 
 def test_split_here_divides_the_segment(window, audio_folder, monkeypatch):
     viewer, _module = _viewer_with_audio(window, audio_folder, monkeypatch)
-    viewer.media.player.pause()
-    viewer.media.player.setPosition(500)
-    assert wait_until(lambda: abs(viewer.media.player.position() - 500) < 30)
+    assert seek_paused(viewer.media.player, 500)
     viewer.actions_by_key["split"].trigger()
     assert len(viewer.media.segments) == 2 and viewer.media.segments[0].end == viewer.media.segments[1].start
-    viewer.media.player.setPosition(viewer.media.segments[0].end)
+    assert seek_paused(viewer.media.player, viewer.media.segments[0].end)
     assert wait_until(lambda: viewer.media.player.position() == viewer.media.segments[0].end)
     viewer.actions_by_key["split"].trigger()  # justo en el borde: no se divide, y se dice por qué
     assert len(viewer.media.segments) == 2 and viewer.statusBar().currentMessage()

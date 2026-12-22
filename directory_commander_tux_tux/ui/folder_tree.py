@@ -523,8 +523,11 @@ class FolderTree(QTreeWidget):
             self._load(item)
 
     def _directory_changed(self, path: str) -> None:
+        """Lo cambiado se junta y se vuelve a leer a los 400 ms del primer aviso. Sin volver a empezar la espera con cada uno: una carpeta
+        que cambia sin parar (la temporal, las descargas) retrasaría para siempre las demás."""
         self._pending_reload.add(os.path.normcase(os.path.normpath(path)))
-        self._reload_timer.start()
+        if not self._reload_timer.isActive():
+            self._reload_timer.start()
 
     def _reload_pending(self) -> None:
         pending, self._pending_reload = self._pending_reload, set()

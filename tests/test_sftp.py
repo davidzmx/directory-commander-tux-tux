@@ -533,6 +533,55 @@ def test_the_terminal_of_a_remote_pane_runs_on_the_server(window, server):
     assert FakeSession.instances[-1].cwd == str(window.right)
 
 
+def test_a_busy_terminal_follows_its_pane_back_when_it_is_free(window, server):
+    """Si la terminal estaba ocupada justo al volver el panel al equipo, antes se quedaba en el servidor para siempre."""
+    view = connect_pane(window)
+    window.run_command("Set TERMINAL=On")
+    terminal = window.terminals[1]
+    assert wait_until(lambda: terminal.session is not None and server.shells)
+    assert wait_until(lambda: "$" in "".join("".join(cell[0] for cell in terminal.screen_.line(i)) for i in range(terminal.screen_.line_count)))
+    terminal._last_activity = time.monotonic() + 1.0  # acaba de llegar algo: ocupada un rato
+    window.run_command("Set SFTP=Off")
+    assert view.path == str(window.right) and terminal.server != ""  # aún no: estaba ocupada
+    assert wait_until(lambda: terminal.server == "" and FakeSession.instances)  # en cuanto queda libre, vuelve al equipo
+    assert FakeSession.instances[-1].cwd == str(window.right)
+
+
+def test_an_upload_cut_by_a_dropped_connection_is_tried_again(window, server, monkeypatch, tmp_path):
+    """Si la conexión se cae a mitad de una subida, se repite una vez con una nueva; un error con la conexión viva no se repite."""
+    connect_pane(window)
+    path = remote.make_path(remote.active_servers()[0], f"/home/{USER}/subido.txt")
+    local = tmp_path / "local.txt"
+    local.write_text("contenido")
+    real, calls = remote._upload_with, []
+
+    def cut_first(connection, source, target):
+        calls.append(target)
+        if len(calls) == 1:
+            server.drop_connections()
+            assert wait_until(lambda: not connection.alive)
+            raise EOFError("conexión cortada")
+        real(connection, source, target)
+    monkeypatch.setattr(remote, "_upload_with", cut_first)
+    remote.upload(str(local), path)
+    assert len(calls) == 2 and open(server_path(server, f"/home/{USER}/subido.txt")).read() == "contenido"
+
+    calls.clear()
+    monkeypatch.setattr(remote, "_upload_with", lambda connection, source, target: calls.append(target) or (_ for _ in ()).throw(PermissionError("no")))
+    with pytest.raises(PermissionError):
+        remote.upload(str(local), path)
+    assert len(calls) == 1
+
+
+def uploaded(window, on_server: str, timeout: float = 8) -> str:
+    """Lo que hay en el servidor cuando la ventana dice que ya se subió. Leerlo mientras tanto no vale: en Windows, el servidor de prueba no
+    puede sustituir un archivo que alguien tiene abierto, y la subida fallaría por culpa de la prueba."""
+    assert wait_until(lambda: "subido al servidor" in window.statusBar().currentMessage(), timeout)
+    window.statusBar().clearMessage()
+    with open(on_server, encoding="utf-8") as handle:
+        return handle.read()
+
+
 def test_opening_a_remote_file_and_uploading_the_saved_change(window, server, answers, monkeypatch):
     from PySide6.QtGui import QDesktopServices
     opened = []
@@ -548,7 +597,7 @@ def test_opening_a_remote_file_and_uploading_the_saved_change(window, server, an
         assert handle.read() == "original"
     with open(opened[0], "w", encoding="utf-8") as handle:
         handle.write("cambiado en el equipo")
-    assert wait_until(lambda: open(server_path(server, f"/home/{USER}/texto.txt")).read() == "cambiado en el equipo", 8)
+    assert uploaded(window, server_path(server, f"/home/{USER}/texto.txt")) == "cambiado en el equipo"
     assert "texto.txt" in answers["questions"][-1]
 
 
@@ -567,7 +616,7 @@ def test_saved_changes_upload_without_asking_unless_the_server_changed(window, s
     assert wait_until(lambda: opened)
     with open(opened[0], "w", encoding="utf-8") as handle:
         handle.write("primer cambio")
-    assert wait_until(lambda: open(on_server).read() == "primer cambio", 8)
+    assert uploaded(window, on_server) == "primer cambio"
     assert answers["questions"] == []  # sin preguntar
     time.sleep(1.1)  # otra fecha de modificación en el servidor
     with open(on_server, "w") as handle:
@@ -576,7 +625,7 @@ def test_saved_changes_upload_without_asking_unless_the_server_changed(window, s
         handle.write("segundo cambio")
     assert wait_until(lambda: answers["questions"], 8)
     assert "ha cambiado" in answers["questions"][-1]  # aquí sí: se perdería ese cambio
-    assert wait_until(lambda: open(on_server).read() == "segundo cambio", 8)  # se contestó que sí
+    assert uploaded(window, on_server) == "segundo cambio"  # se contestó que sí
 
 
 def test_opening_can_be_turned_off(window, server, monkeypatch):
