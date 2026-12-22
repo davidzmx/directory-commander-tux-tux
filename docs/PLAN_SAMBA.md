@@ -1,6 +1,6 @@
 # Plan: compartir una carpeta con Samba (SMB)
 
-**Estado:** plan, sin empezar. Es el plan 3 de `PLANES_COMPARTIR.md`, más detallado.
+**Estado:** plan, sin empezar; decidido lo que faltaba (ver al final), aplazado. Es el plan 3 de `PLANES_COMPARTIR.md`, más detallado.
 
 ## Qué es y en qué se distingue de lo que ya hay
 
@@ -33,7 +33,7 @@ sabe conectarse a ese puerto. Los servidores SMB en Python (impacket) son herram
    - el nombre del recurso: de serie, el de la carpeta, ajustado a lo que admite SMB;
    - un comentario, opcional;
    - solo lectura (de serie) o lectura y escritura;
-   - si se permite entrar como invitado, sin contraseña (solo en Linux, y solo si el sistema lo admite).
+   - si se permite entrar como invitado, sin contraseña (solo en Linux, y solo si el sistema lo admite): más adelante, ver «Decidido».
 4. El diálogo enseña cómo conectarse: `\\equipo\recurso` en Windows, `smb://equipo/recurso` en Dolphin y el Finder.
 5. La carpeta lleva el emblema de compartida en su pestaña y en la lista, y aparece en el panel «Carpetas compartidas» con «Samba
    (permanente)», junto a las de SFTP, FTP y WebDAV. Desde ahí, desde el clic derecho o desde el menú de la pestaña se deja de compartir.
@@ -109,7 +109,7 @@ Samba entra en la carpeta como el usuario que se conecta: con la contraseña de 
 ### Interfaz (`ui/smb_share.py` y lo que ya hay)
 
 - **Diálogo «Compartir con Samba»:** comprobaciones arriba (con botón «Copiar» en cada orden y «Volver a comprobar»), y debajo nombre,
-  comentario, escritura e invitado. «Compartir» solo se activa sin avisos que bloqueen.
+  comentario y escritura (el invitado, más adelante). «Compartir» solo se activa sin avisos que bloqueen.
 - **Menú «Compartir esta carpeta en la red…»:** con Samba disponible (Linux con `net`, o Windows), una opción más,
   «Con Samba (permanente)…», separada de SFTP, FTP y WebDAV.
 - **Panel «Carpetas compartidas»:** las de Samba con su nombre de recurso, las direcciones para conectarse, «Permanente: sigue compartida
@@ -134,8 +134,9 @@ Samba entra en la carpeta como el usuario que se conecta: con la contraseña de 
 6. **A mano:** en Linux con Samba instalado (preparar con las órdenes, compartir, entrar desde Windows y desde el móvil, dejar de
    compartir; también una carpeta compartida desde Dolphin). En Windows, aceptar el Control de cuentas y entrar desde otro equipo.
 
-## Por decidir
+## Decidido
 
-1. **Windows:** ¿crear el recurso con el Control de cuentas, o solo abrir la pestaña «Compartir» del sistema y leer lo que haya?
-2. **Invitado en Linux:** ¿ofrecerlo (con el aviso de los permisos) o dejarlo fuera para empezar?
-3. **macOS:** ¿abrir Ajustes › Compartir, o nada?
+1. **Windows:** el programa crea y quita el recurso, con el aviso del Control de cuentas (`Start-Process powershell -Verb RunAs`). Si
+   no se puede, el diálogo ofrece abrir la pestaña «Compartir» de las propiedades de la carpeta.
+2. **Invitado en Linux:** fuera para empezar; solo con usuario y contraseña de Samba. Se puede añadir después, con el aviso de los permisos.
+3. **macOS:** solo se ofrece abrir Ajustes del Sistema › Compartir.
