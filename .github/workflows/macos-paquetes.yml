@@ -1,0 +1,100 @@
+name: Paquetes macOS
+# Los .dmg de macOS, aparte de los demás paquetes: GitHub cancela a menudo las tareas de macOS por no tener máquinas libres, y así eso solo
+# pone en rojo este flujo, no el de los paquetes de Windows y Linux. Con una etiqueta v*, añade los .dmg que se hayan podido generar a la
+# versión que publica release.yml, y sus sumas a SHA256SUMS.txt.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  # macOS aún no está soportado del todo. Uno por arquitectura, cada uno construido en una máquina de la suya: macos-latest tiene chip de
+  # Apple (arm64) y macos-15-intel es Intel (x86_64). GitHub dejará de ofrecer máquinas Intel al retirar la imagen de macOS 15, en otoño de 2027.
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[dev]"
+      - run: python packaging/build.py exe
+      - run: python packaging/build.py installer
+      - name: Comprobar la imagen .dmg y la app
+        run: |
+          hdiutil verify dist/*.dmg
+          codesign --verify --deep --verbose=2 "dist/Directory Commander Tux Tux.app"
+          test -x "dist/Directory Commander Tux Tux.app/Contents/MacOS/directory-commander-tux-tux"
+          test -f dist/*-macos-${{ matrix.arch }}.dmg
+          lipo -archs "dist/Directory Commander Tux Tux.app/Contents/MacOS/directory-commander-tux-tux" | grep -qw "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.dmg
+          archive: false  # se descarga tal cual, sin meterlo en un zip
+  # Solo con una etiqueta. Con los .dmg que haya: si una arquitectura no se pudo generar, se publica la otra.
+  publish:
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !cancelled() }}
+    needs: [dmg]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: La etiqueta es la versión del programa
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' directory_commander_tux_tux/__init__.py)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "La etiqueta $GITHUB_REF_NAME no es la versión del programa, $version"; exit 1; }
+      - uses: actions/download-artifact@v8
+        continue-on-error: true  # sin ningún .dmg no hay nada que bajar: se ve en el paso siguiente
+        with:
+          path: paquetes
+          merge-multiple: true
+      - name: Están los .dmg que se pudieron generar, y nada más
+        run: |
+          mkdir -p paquetes
+          ls -l paquetes
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' directory_commander_tux_tux/__init__.py)
+          found=0
+          for arch in arm64 x86_64; do
+            if [ -f "paquetes/directory-commander-tux-tux-$version-macos-$arch.dmg" ]; then found=$((found + 1)); else echo "Sin el .dmg de macOS para $arch: no se pudo generar"; fi
+          done
+          test "$(ls paquetes | wc -l)" = "$found" || { echo "En paquetes hay algo más que los .dmg"; exit 1; }
+          echo "found=$found" >> "$GITHUB_ENV"
+      # La versión la crea release.yml después de sus pruebas, que tardan más que esto: se espera a que exista.
+      - name: Esperar a que esté publicada la versión
+        if: env.found != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 100); do
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && exit 0
+            sleep 60
+          done
+          echo "La versión $GITHUB_REF_NAME no se ha publicado: ¿falló release.yml?"
+          exit 1
+      # Las sumas de los .dmg se añaden a las de los demás paquetes, sin repetir las de una publicación anterior de estos mismos.
+      - name: Añadir los .dmg y sus sumas a la versión
+        if: env.found != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir sumas
+          cd paquetes
+          grep -v -- "-macos-.*\.dmg$" ../sumas/SHA256SUMS.txt > SHA256SUMS.txt || true
+          sha256sum -- *.dmg >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum --check --quiet --ignore-missing SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *.dmg SHA256SUMS.txt

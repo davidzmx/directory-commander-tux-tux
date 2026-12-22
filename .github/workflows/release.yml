@@ -1,5 +1,6 @@
 name: Paquetes
-# Genera los instaladores y las versiones portables en cada sistema en cada push a main y en cada PR. Con una etiqueta v*, además los publica en una versión de GitHub.
+# Genera los instaladores y las versiones portables de Windows y Linux en cada push a main y en cada PR. Con una etiqueta v*, además los
+# publica en una versión de GitHub. Los .dmg de macOS, en macos-paquetes.yml, que los añade a esa versión cuando están.
 on:
   workflow_dispatch:
   push:
@@ -74,44 +75,11 @@ jobs:
         with:
           path: dist/*.AppImage
           archive: false  # se descarga tal cual, sin meterlo en un zip
-  # macOS aún no está soportado del todo: cada .dmg se genera y se publica si sale bien, pero si falla no impide publicar lo demás.
-  # Uno por arquitectura, cada uno construido en una máquina de la suya: macos-latest tiene chip de Apple (arm64) y macos-15-intel
-  # es Intel (x86_64). GitHub dejará de ofrecer máquinas Intel al retirar la imagen de macOS 15, en otoño de 2027.
-  macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: python -m pip install -e ".[dev]"
-      - run: python packaging/build.py exe
-      - run: python packaging/build.py installer
-      - name: Comprobar la imagen .dmg y la app
-        run: |
-          hdiutil verify dist/*.dmg
-          codesign --verify --deep --verbose=2 "dist/Directory Commander Tux Tux.app"
-          test -x "dist/Directory Commander Tux Tux.app/Contents/MacOS/directory-commander-tux-tux"
-          test -f dist/*-macos-${{ matrix.arch }}.dmg
-          lipo -archs "dist/Directory Commander Tux Tux.app/Contents/MacOS/directory-commander-tux-tux" | grep -qw "${{ matrix.arch }}"
-      - uses: actions/upload-artifact@v7
-        with:
-          path: dist/*.dmg
-          archive: false  # se descarga tal cual, sin meterlo en un zip
   # Sin etiqueta, solo baja los paquetes y comprueba que son los que se publicarían: así un fallo aquí se ve antes de etiquetar.
   publish:
-    # En un push normal, tests no se ejecuta; sin esto, este trabajo tampoco. El de macOS puede fallar (ver arriba).
+    # En un push normal, tests no se ejecuta; sin esto, este trabajo tampoco. Los .dmg de macOS van aparte: macos-paquetes.yml.
     if: ${{ !failure() && !cancelled() }}
-    needs: [tests, windows, linux, macos]
+    needs: [tests, windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -125,7 +93,7 @@ jobs:
         with:
           path: paquetes
           merge-multiple: true
-      - name: Están los cinco paquetes, los .dmg que se pudieron generar, y nada más
+      - name: Están los cinco paquetes y nada más
         run: |
           ls -l paquetes
           version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' directory_commander_tux_tux/__init__.py)
@@ -134,11 +102,7 @@ jobs:
                          "$name-$version-x86_64.AppImage" "$name-$version-linux-portable.tar.gz"; do
             test -f "paquetes/$package" || { echo "Falta $package"; exit 1; }
           done
-          expected=5
-          for arch in arm64 x86_64; do
-            if [ -f "paquetes/$name-$version-macos-$arch.dmg" ]; then expected=$((expected + 1)); else echo "Sin el .dmg de macOS para $arch: no se pudo generar"; fi
-          done
-          test "$(ls paquetes | wc -l)" = "$expected" || { echo "En paquetes hay algo más que los paquetes"; exit 1; }
+          test "$(ls paquetes | wc -l)" = 5 || { echo "En paquetes hay algo más que los paquetes"; exit 1; }
           unzip -tq "paquetes/$name-$version-windows-portable.zip"
       # El programa comprueba con ellas lo que descarga al actualizarse: se publican junto a los paquetes.
       - name: Sumas SHA-256

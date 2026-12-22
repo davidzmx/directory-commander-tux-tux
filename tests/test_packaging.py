@@ -315,11 +315,16 @@ def test_the_macos_package_names_and_icon_sizes():
     assert files["icon_16x16.png"] == 16 and files["icon_16x16@2x.png"] == 32 and files["icon_512x512@2x.png"] == 1024
     assert len(files) == 10  # lo que pide iconutil
     assert build.APP_BUNDLE == f"{APP_NAME}.app"
-    with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as workflow:
+    workflows = os.path.join(ROOT, ".github", "workflows")
+    with open(os.path.join(workflows, "macos-paquetes.yml"), encoding="utf-8") as workflow:
         text = workflow.read()
     # El flujo busca lo que genera build.py: un .dmg por arquitectura, cada uno en una máquina de la suya.
     assert "macos-$arch.dmg" in text and "for arch in arm64 x86_64" in text and f"dist/{APP_NAME}.app" in text
     assert "runner: macos-latest\n            arch: arm64" in text and "runner: macos-15-intel\n            arch: x86_64" in text
+    # Y los añade a la versión con sus sumas, sin las de una publicación anterior de estos mismos.
+    assert "gh release upload" in text and "--clobber -- *.dmg SHA256SUMS.txt" in text and "sha256sum -- *.dmg >> SHA256SUMS.txt" in text
+    with open(os.path.join(workflows, "release.yml"), encoding="utf-8") as workflow:
+        assert "macos" not in workflow.read().replace("macos-paquetes.yml", "")  # los demás paquetes no esperan a un Mac
 
 
 # ------------------------------------------------------------------ los README
