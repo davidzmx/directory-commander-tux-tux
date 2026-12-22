@@ -98,12 +98,16 @@ Peculiaridades de Windows:
 - Autenticación: solo Digest (MD5, qop=auth), con nonces firmados que caducan a los cinco minutos; uno viejo se renueva sin contar como fallo. Sin HTTPS de momento.
 - Anónimo: solo para leer, como en FTP; escribir sigue pidiendo la contraseña.
 - Conectados: cada dirección que ha pedido algo en los últimos dos minutos. Echar a alguien cierra sus conexiones y bloquea su dirección cinco minutos.
-- Falta: HTTPS, probarlo con el Explorador de Windows, Dolphin, el Finder y un móvil, y abrir un servidor WebDAV en un panel.
+- Los archivos ocultos no aparecen de serie (también en SFTP y FTP); se pueden mostrar desde el diálogo.
+- Abrir un servidor WebDAV en un panel está hecho: `core/webdav.py`, con `webdav://` y `webdavs://`.
+- Falta: HTTPS en el servidor del programa, y probarlo con el Explorador de Windows, Dolphin, el Finder y un móvil.
 
 
 ---
 
 ## Plan 3 — Samba
+
+Plan detallado, con lo comprobado y lo que falta decidir: `PLAN_SAMBA.md`.
 
 ### Cómo funciona
 

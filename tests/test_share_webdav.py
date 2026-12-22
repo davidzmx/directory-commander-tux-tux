@@ -315,3 +315,17 @@ def test_webdav_shows_names_as_they_are(writable_dav):
     share, events = writable_dav
     assert call(share, "PUT", "/con%20espacio%20%C3%B1.txt", b"x")[0] == 201
     assert (share_server.RECEIVED, "/con espacio ñ.txt") in events.events  # en el panel, no «%20»
+
+
+def test_webdav_hides_hidden_files_unless_asked(tmp_path, shared, fast):  # noqa: F811
+    from tests.test_share import make_hidden
+    name = make_hidden(shared)
+    for show_hidden in (False, True):
+        share, _events = start(tmp_path, shared, "webdav", show_hidden=show_hidden)
+        try:
+            listed = names(call(share, "PROPFIND", "/", headers={"Depth": "1"})[2])
+            page = call(share, "GET", "/")[2].decode("utf-8")
+            assert call(share, "GET", "/" + name)[2] == b"oculto"  # con su nombre, se abre igual
+        finally:
+            share.stop()
+        assert ("/" + name in listed) == show_hidden and (name in page) == show_hidden

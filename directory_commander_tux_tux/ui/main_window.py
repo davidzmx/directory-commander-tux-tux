@@ -77,7 +77,7 @@ MENU_ITEMS = [
     (N_("&Archivo"), N_("Nueva carpeta"), "makedir", "F7", "CreateFolder", True),
     (N_("&Archivo"), N_("Nuevo archivo"), "newfile", "Shift+F7", "CreateFile", True),
     (N_("&Archivo"), N_("Abrir terminal aquí"), "terminal", "Ctrl+Alt+T", "CLI DOSPROMPT", True),
-    (N_("&Archivo"), N_("Panel remoto (SFTP/FTP)…"), "remote", None, "Set SFTP=Menu", False),
+    (N_("&Archivo"), N_("Panel remoto (SFTP/FTP/WebDAV)…"), "remote", None, "Set SFTP=Menu", False),
     (N_("&Archivo"), N_("Compartir esta carpeta en la red…"), "share", None, "Set SHARE=Folder", False),
     (N_("&Archivo"), None, None, None, None, False),
     (N_("&Archivo"), N_("Comprimir en ZIP…"), "addtozip", None, "Archive", True),
@@ -6070,7 +6070,7 @@ class MainWindow(ExtraCommands, QMainWindow):
         add(tr("Dividir panel - Vertical"), "Set SPLIT=Vertical", can_split, "dualdisplay")
         add(tr("Cerrar este panel"), "Set PANE=Close", self.dual != "Off", "close")
         add(tr("Solo la terminal en este panel"), "Set TERMINALPANE=On", len(self._file_panes()) > 1, "terminalonly")
-        add(tr("Panel remoto (SFTP/FTP)…"), "Set SFTP=Menu", not on_server, "remote")
+        add(tr("Panel remoto (SFTP/FTP/WebDAV)…"), "Set SFTP=Menu", not on_server, "remote")
         if on_server:
             add(tr("Desconectar del servidor"), "Set SFTP=Off", icon="disconnect")
         if self.shares.share_for(view.path) is not None:

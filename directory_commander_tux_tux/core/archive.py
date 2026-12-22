@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from .i18n import tr
 
-REMOTE_PREFIXES = ("sftp://", "ftp://", "ftps://")  # las rutas de los paneles remotos: ver `remote`
+REMOTE_PREFIXES = ("sftp://", "ftp://", "ftps://", "webdav://", "webdavs://")  # las rutas de los paneles remotos: ver `remote`
 
 ZIP_SUFFIXES = (".zip", ".cbz", ".jar", ".apk", ".epub")
 TAR_SUFFIXES = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")

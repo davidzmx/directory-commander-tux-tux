@@ -508,8 +508,8 @@ def test_profiles_are_cleaned():
            {"name": ""}, "basura", {"protocol": "ftp"}]
     profiles = share_server.profiles_from(raw)
     assert [p.to_dict() for p in profiles] == [
-        {"name": "Móvil", "protocol": "ftp", "port": 2300, "user": "yo", "writable": True, "anonymous": True},
-        {"name": "Raro", "protocol": "sftp", "port": 2222, "user": "invitado", "writable": False, "anonymous": False}]
+        {"name": "Móvil", "protocol": "ftp", "port": 2300, "user": "yo", "writable": True, "anonymous": True, "show_hidden": False},
+        {"name": "Raro", "protocol": "sftp", "port": 2222, "user": "invitado", "writable": False, "anonymous": False, "show_hidden": False}]
     assert share_server.find_profile(raw, " MÓVIL ").port == 2300
     settings = profiles[0].settings("/tmp/x", "clave")
     assert (settings.protocol, settings.port, settings.user, settings.password, settings.writable, settings.anonymous) == ("ftp", 2300, "yo", "clave", True, True)
@@ -721,3 +721,41 @@ def test_the_tab_menu_stops_sharing_its_folder(window, tree, share_dialog):  # n
     next(action for action in menu.actions() if action.text() == "Dejar de compartir esta carpeta").trigger()
     assert window.shares.shares == []  # la de su pestaña, aunque no sea la activa
     assert "Dejar de compartir esta carpeta" not in labels(shared_view)
+
+
+def make_hidden(folder):
+    """Un archivo oculto como lo ve el sistema: con punto en Linux y macOS, con el atributo en Windows."""
+    path = folder / ".oculto.txt"
+    path.write_bytes(b"oculto")
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+    return path.name
+
+
+@pytest.mark.parametrize("protocol", ["sftp", "ftp"])
+def test_hidden_files_are_not_listed_unless_asked(tmp_path, shared, fast, protocol):
+    name = make_hidden(shared)
+    for show_hidden in (False, True):
+        share, _events = start(tmp_path, shared, protocol, show_hidden=show_hidden)
+        try:
+            if protocol == "sftp":
+                client, transport = sftp_client(share)
+                listed = client.listdir("/")
+                with client.open("/" + name) as handle:  # con su nombre, se abre igual
+                    assert handle.read() == b"oculto"
+                transport.close()
+            else:
+                client = ftp_client(share)
+                listed = [entry.rsplit("/", 1)[-1] for entry in client.nlst()]
+                client.quit()
+        finally:
+            share.stop()
+        assert (name in listed) == show_hidden, (show_hidden, listed)
+
+
+def test_profiles_keep_whether_hidden_files_are_shown():
+    [profile] = share_server.profiles_from([{"name": "casa", "protocol": "webdav", "port": 8080, "show_hidden": True}])
+    assert profile.show_hidden and profile.to_dict()["show_hidden"] is True
+    assert profile.settings("/x", "clave").show_hidden
+    assert not share_server.profiles_from([{"name": "casa"}])[0].show_hidden

@@ -19,7 +19,8 @@ from .background import run_bg
 PROFILES_KEY = "ssh_profiles"  # sirven para los paneles remotos (SFTP) y para las terminales (SSH)
 OPEN_KEY, PREVIEW_KEY, PREVIEW_MB_KEY, UPLOAD_KEY = "sftp_open_files", "sftp_preview", "sftp_preview_mb", "sftp_upload"
 _AUTH_LABELS = (("password", N_("Contraseña")), ("key", N_("Clave privada")), ("agent", N_("Agente SSH o claves de ~/.ssh")))
-_PROTOCOL_LABELS = (("sftp", N_("SFTP (por SSH)")), ("ftps", N_("FTPS (FTP cifrado con TLS)")), ("ftp", N_("FTP sin cifrar")))
+_PROTOCOL_LABELS = (("sftp", N_("SFTP (por SSH)")), ("ftps", N_("FTPS (FTP cifrado con TLS)")), ("ftp", N_("FTP sin cifrar")),
+                    ("webdavs", N_("WebDAV por HTTPS (cifrado)")), ("webdav", N_("WebDAV por HTTP, sin cifrar")))
 _session_passwords: dict[str, str] = {}  # las escritas al conectar: duran hasta cerrar el programa
 
 
@@ -91,6 +92,7 @@ class ProfileDialog(QDialog):
         self.verify_cert.setChecked(profile.verify_cert if profile else True)
         self.plain_warning = QLabel(tr("Con FTP sin cifrar, la contraseña y los archivos viajan a la vista de cualquiera que esté en la red. "
                                        "Úsalo solo en una red de confianza, o elige FTPS si el servidor lo admite."))
+        self._ftp_warning = self.plain_warning.text()
         self.plain_warning.setWordWrap(True)
         self.plain_warning.setObjectName("notice")
         self.save_profile = QCheckBox(tr("Guardar como perfil"))
@@ -154,9 +156,14 @@ class ProfileDialog(QDialog):
             self.auth.setCurrentIndex(self.auth.findData("password"))
         self.form.setRowVisible(self.auth, ssh)
         self.form.setRowVisible(self.key_row, ssh)
-        self.form.setRowVisible(self.verify_cert, protocol == "ftps")
+        self.form.setRowVisible(self.verify_cert, protocol in ("ftps", "webdavs"))
         self.user.setPlaceholderText("" if ssh else tr("Vacío: anónimo"))
-        self.plain_warning.setVisible(protocol == "ftp")
+        self.plain_warning.setVisible(protocol in ("ftp", "webdav"))
+        if protocol == "webdav":
+            self.plain_warning.setText(tr("Con WebDAV por HTTP, los archivos viajan a la vista de cualquiera que esté en la red, y también la "
+                                          "contraseña si el servidor no usa Digest. Úsalo solo en una red de confianza, o elige HTTPS si el servidor lo admite."))
+        elif protocol == "ftp":
+            self.plain_warning.setText(self._ftp_warning)
         self._auth_changed()
 
     def _auth_changed(self) -> None:

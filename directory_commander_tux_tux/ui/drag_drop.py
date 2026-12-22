@@ -14,7 +14,7 @@ _own_drag_with_right_button = False
 
 
 def path_url(path: str) -> QUrl:
-    """La dirección de un elemento para arrastrarlo: un archivo del equipo o, de un panel remoto, una sftp://, ftp:// o ftps://."""
+    """La dirección de un elemento para arrastrarlo: un archivo del equipo o, de un panel remoto, una sftp://, ftp://, ftps://, webdav:// o webdavs://."""
     if not remote.is_remote(path):
         return QUrl.fromLocalFile(path)
     user, host, port = remote.server_parts(remote.server_of(path))
@@ -28,12 +28,13 @@ def path_url(path: str) -> QUrl:
 
 
 def url_path(url: QUrl) -> str | None:
-    if url.isLocalFile():
-        return os.path.normpath(url.toLocalFile())
+    # Lo remoto, antes: en Windows, Qt da por locales las webdav:// y webdavs:// (las convierte en rutas \\servidor@SSL\…).
     if url.scheme() in remote.PROTOCOLS and url.host():
         protocol = url.scheme()
         server = remote.server_key(url.userName(), url.host(), url.port(remote.DEFAULT_PORTS[protocol]), protocol)
         return remote.make_path(server, url.path(QUrl.ComponentFormattingOption.FullyDecoded) or "/")
+    if url.isLocalFile():
+        return os.path.normpath(url.toLocalFile())
     return None
 
 

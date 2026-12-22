@@ -6,6 +6,7 @@ Lo que protege a quien comparte:
 - La contraseña se genera al azar y se compara en tiempo constante. Cada fallo hace esperar, y tras MAX_FAILURES la dirección
   queda bloqueada BAN_SECONDS.
 - De serie, solo lectura. El acceso anónimo (FTP y WebDAV) es siempre de solo lectura.
+- De serie, los archivos ocultos no aparecen en las listas (sí se abren si se conoce su ruta, como en cualquier carpeta).
 """
 from __future__ import annotations
 
@@ -76,6 +77,23 @@ def is_virtual_interface(name: str) -> bool:
     """Las redes de máquinas virtuales y contenedores: desde ahí no se conecta el móvil, y solo confundirían en la lista."""
     name = name.casefold()
     return name.startswith(_VIRTUAL_PREFIXES) or any(word in name for word in _VIRTUAL_WORDS)
+
+
+def hidden(name: str, st: os.stat_result) -> bool:
+    """Oculto como en las listas del programa: en Windows, por su atributo; en los demás, si empieza por punto."""
+    if sys.platform == "win32":
+        import stat as stat_module
+        return bool(getattr(st, "st_file_attributes", 0) & stat_module.FILE_ATTRIBUTE_HIDDEN)
+    return name.startswith(".")
+
+
+def visible(folder: str, name: str, show_hidden: bool) -> bool:
+    if show_hidden:
+        return True
+    try:
+        return not hidden(name, os.lstat(os.path.join(folder, name)))
+    except OSError:
+        return True
 
 
 def inside(root: str, path: str) -> bool:
@@ -205,6 +223,7 @@ class ShareSettings:
     anonymous: bool = False  # FTP y WebDAV; siempre de solo lectura
     host: str = "0.0.0.0"
     local_only: bool = True
+    show_hidden: bool = False
 
 
 PROFILES_KEY = "share_profiles"
@@ -220,6 +239,7 @@ class ShareProfile:
     user: str = DEFAULT_USER
     writable: bool = False
     anonymous: bool = False
+    show_hidden: bool = False
 
     @property
     def password_key(self) -> str:
@@ -227,11 +247,11 @@ class ShareProfile:
 
     def settings(self, folder: str, password: str) -> ShareSettings:
         return ShareSettings(folder, self.protocol, self.port, self.user, password, writable=self.writable,
-                             anonymous=self.anonymous and self.protocol in ANONYMOUS_PROTOCOLS)
+                             anonymous=self.anonymous and self.protocol in ANONYMOUS_PROTOCOLS, show_hidden=self.show_hidden)
 
     def to_dict(self) -> dict:
         return {"name": self.name, "protocol": self.protocol, "port": self.port, "user": self.user,
-                "writable": self.writable, "anonymous": self.anonymous}
+                "writable": self.writable, "anonymous": self.anonymous, "show_hidden": self.show_hidden}
 
 
 def profiles_from(raw) -> list[ShareProfile]:
@@ -251,7 +271,7 @@ def profiles_from(raw) -> list[ShareProfile]:
         user = item.get("user") if isinstance(item.get("user"), str) and item.get("user").strip() else DEFAULT_USER
         seen.add(name.strip().casefold())
         result.append(ShareProfile(name.strip(), protocol, port, user.strip(), item.get("writable") is True,
-                                   item.get("anonymous") is True and protocol in ANONYMOUS_PROTOCOLS))
+                                   item.get("anonymous") is True and protocol in ANONYMOUS_PROTOCOLS, item.get("show_hidden") is True))
     return result
 
 
@@ -592,6 +612,8 @@ def _sftp_files():
                 real = self._real(path)
                 result = []
                 for name in os.listdir(real):
+                    if not visible(real, name, self.share.settings.show_hidden):
+                        continue
                     attrs = paramiko.SFTPAttributes.from_stat(os.lstat(os.path.join(real, name)))
                     attrs.filename = name
                     result.append(attrs)
@@ -699,6 +721,7 @@ class FtpShare(Share):
 
     def start(self) -> None:
         from pyftpdlib.authorizers import AuthenticationFailed, DummyAuthorizer
+        from pyftpdlib.filesystems import AbstractedFS
         from pyftpdlib.handlers import FTPHandler
         from pyftpdlib.ioloop import IOLoop
         from pyftpdlib.servers import FTPServer
@@ -774,7 +797,12 @@ class FtpShare(Share):
             def on_incomplete_file_received(self, file):
                 share._end(self.share_client, complete=False)
 
+        class Folder(AbstractedFS):
+            def listdir(self, path):
+                return [name for name in super().listdir(path) if visible(path, name, settings.show_hidden)]
+
         Handler.authorizer = authorizer
+        Handler.abstracted_fs = Folder
         Handler.passive_ports = list(range(settings.port + 1, settings.port + 1 + PASSIVE_PORTS)) if settings.port else None
         self._server = FTPServer((settings.host, settings.port), Handler, ioloop=IOLoop())
         self.settings.port = self._server.address[1]

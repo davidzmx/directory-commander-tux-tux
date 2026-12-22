@@ -23,8 +23,9 @@ from .shells import POSIX, Shell
 
 SCHEME = "sftp://"
 DEFAULT_PORT = 22
-PROTOCOLS = ("sftp", "ftp", "ftps")
-DEFAULT_PORTS = {"sftp": DEFAULT_PORT, "ftp": 21, "ftps": 21}  # FTPS explícito: empieza como FTP y pide cifrar
+PROTOCOLS = ("sftp", "ftp", "ftps", "webdav", "webdavs")
+DEFAULT_PORTS = {"sftp": DEFAULT_PORT, "ftp": 21, "ftps": 21, "webdav": 80, "webdavs": 443}  # FTPS explícito: empieza como FTP y pide cifrar
+WEBDAV_PROTOCOLS = ("webdav", "webdavs")  # webdavs, por HTTPS
 KEYRING_SERVICE = "directory-commander-tux-tux-sftp"
 CONNECT_TIMEOUT = 15
 OPERATION_TIMEOUT = 20  # sin respuesta en este tiempo, la conexión se da por perdida: sin límite, un servidor colgado no soltaría nunca
@@ -558,8 +559,39 @@ class FtpConnection(Connection):
             threading.Thread(target=client.close, daemon=True).start()
 
 
+class DavConnection(FtpConnection):
+    """Lo mismo por WebDAV. HTTP no tiene sesión: la «conexión» es la del cliente, que se vuelve a abrir sola si el servidor la cierra."""
+
+    def _client(self):
+        from . import webdav
+        profile = self.profile
+        return webdav.DavClient(profile.host, profile.port, profile.user, self.password, profile.protocol == "webdavs", profile.verify_cert,
+                                OPERATION_TIMEOUT)
+
+    def open(self) -> None:
+        from . import webdav
+        client = self._client()
+        home = self.profile.folder or "/"
+        try:
+            client.lstat(home)  # comprueba la contraseña y que es un servidor WebDAV
+        except webdav.AuthRequired as exc:
+            client.close()
+            raise AuthenticationNeeded(exc.wrong) from exc
+        except (OSError, EOFError) as exc:
+            client.close()
+            raise OSError(tr("No se pudo conectar con {host}: {exc}", host=self.profile.host, exc=exc)) from exc
+        self.sftp, self.home = client, home
+
+    def ensure(self) -> None:
+        Connection.ensure(self)
+
+    def exec_channel(self, command: str):
+        raise OSError(tr("Un servidor WebDAV no ejecuta órdenes"))
+
+
 def _connection(profile: Profile, password: str | None, known_hosts: str | None) -> Connection:
-    return (Connection if profile.protocol == "sftp" else FtpConnection)(profile, password, known_hosts)
+    kind = Connection if profile.protocol == "sftp" else DavConnection if profile.protocol in WEBDAV_PROTOCOLS else FtpConnection
+    return kind(profile, password, known_hosts)
 
 
 def _with_timeout(sftp):
@@ -740,7 +772,7 @@ class RemoteShellSession:
 
     def __init__(self, argv, cwd: str, cols: int, rows: int, on_data, on_exit, env=None) -> None:
         if not has_shell(cwd):
-            raise OSError(tr("Un servidor FTP no tiene terminal"))
+            raise OSError(tr("Un servidor WebDAV no tiene terminal") if protocol_of(cwd) in WEBDAV_PROTOCOLS else tr("Un servidor FTP no tiene terminal"))
         self.connection = connection_for(cwd)  # sin conexión, se avisa ya: la terminal lo muestra
         self.channel = None
         self._on_data, self._on_exit = on_data, on_exit

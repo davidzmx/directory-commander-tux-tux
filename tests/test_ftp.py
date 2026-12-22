@@ -466,11 +466,13 @@ def test_an_ftp_profile_without_user_logs_in_as_anonymous(window):
     assert dialog.profile() is None and dialog.user.placeholderText() == ""  # por SSH hace falta un usuario
 
 
-def test_the_renamed_remote_pane_option_keeps_its_place_and_hidden_state():
+@pytest.mark.parametrize("previous", ["Panel remoto (SFTP)…", "Panel remoto (SFTP/FTP)…"])
+def test_the_renamed_remote_pane_option_keeps_its_place_and_hidden_state(previous):
     from directory_commander_tux_tux.core import context_menu
+    current = "Panel remoto (SFTP/FTP/WebDAV)…"
     old = list(context_menu.DEFAULT_LAYOUTS[context_menu.FOLDER])
-    old[old.index("Panel remoto (SFTP/FTP)…")] = "Panel remoto (SFTP)…"
-    layout = context_menu.normalize_layout({"order": old[::-1], "hidden": ["Panel remoto (SFTP)…"]}, context_menu.FOLDER)
-    assert "Panel remoto (SFTP/FTP)…" in layout["order"] and "Panel remoto (SFTP)…" not in layout["order"]
-    assert layout["order"].index("Panel remoto (SFTP/FTP)…") == old[::-1].index("Panel remoto (SFTP)…")
-    assert layout["hidden"] == ["Panel remoto (SFTP/FTP)…"]
+    old[old.index(current)] = previous
+    layout = context_menu.normalize_layout({"order": old[::-1], "hidden": [previous]}, context_menu.FOLDER)
+    assert current in layout["order"] and previous not in layout["order"]
+    assert layout["order"].index(current) == old[::-1].index(previous)
+    assert layout["hidden"] == [current]

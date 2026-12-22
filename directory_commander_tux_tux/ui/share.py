@@ -149,6 +149,8 @@ class ShareDialog(QDialog):
         password_row.addWidget(generate)
         self.anonymous = QCheckBox(tr("Permitir entrar sin contraseña (anónimo), solo para ver y descargar"))
         self.writable = QCheckBox(tr("Permitir subir, cambiar y borrar archivos"))
+        self.show_hidden = QCheckBox(tr("Mostrar también los archivos ocultos"))
+        self.show_hidden.setToolTip(tr("Sin marcar, los ocultos no salen en las listas, aunque se pueden abrir si se conoce su nombre"))
         self.save_as = QCheckBox(tr("Guardar como perfil:"))
         self.save_name = QLineEdit()
         self.save_name.setEnabled(False)
@@ -174,6 +176,7 @@ class ShareDialog(QDialog):
         form.addRow(tr("Contraseña:"), password_row)
         form.addRow("", self.anonymous)
         form.addRow("", self.writable)
+        form.addRow("", self.show_hidden)
         if not self.editing:
             form.addRow("", save_row)
         about = QLabel(tr("Solo se podrá entrar desde la red local, y solo a esta carpeta. Se deja de compartir al cerrar el programa.") if not self.editing
@@ -219,6 +222,7 @@ class ShareDialog(QDialog):
         if password:
             self.password.setText(password)
         self.writable.setChecked(profile.writable)
+        self.show_hidden.setChecked(profile.show_hidden)
         self.anonymous.setChecked(profile.anonymous and profile.protocol in share_server.ANONYMOUS_PROTOCOLS)
 
     def _profile_chosen(self) -> None:
@@ -263,14 +267,15 @@ class ShareDialog(QDialog):
 
     def settings(self) -> ShareSettings:
         return ShareSettings(self.folder or "", self._key(), self.port.value(), self.user.text().strip(), self.password.text(),
-                             writable=self.writable.isChecked(), anonymous=self.anonymous.isChecked())
+                             writable=self.writable.isChecked(), anonymous=self.anonymous.isChecked(), show_hidden=self.show_hidden.isChecked())
 
     def profile(self) -> ShareProfile | None:
         """El perfil que hay que guardar: el que se edita, o el de «Guardar como perfil». None si no hay que guardar ninguno."""
         name = (self.name.text() if self.editing else self.save_name.text() if self.save_as.isChecked() else "").strip()
         if not name:
             return None
-        return ShareProfile(name, self._key(), self.port.value(), self.user.text().strip(), self.writable.isChecked(), self.anonymous.isChecked())
+        return ShareProfile(name, self._key(), self.port.value(), self.user.text().strip(), self.writable.isChecked(), self.anonymous.isChecked(),
+                            self.show_hidden.isChecked())
 
     def defaults(self) -> dict:
         return {"protocol": self._key(), "user": self.user.text().strip()}
@@ -584,6 +589,7 @@ class SharesPanel(QWidget):
                  tr("Usuario: {user}", user=settings.user), tr("Contraseña: {password}", password=settings.password)]
         if settings.anonymous:
             lines.append(tr("También se puede entrar sin contraseña (anónimo), solo para ver y descargar"))
+        lines.append(tr("Se ven también los archivos ocultos") if settings.show_hidden else tr("Los archivos ocultos no se ven"))
         if settings.protocol == "webdav":
             lines.append(tr("En el navegador del móvil o de la tele, abre la dirección. Para montarla como carpeta: en Dolphin, webdav:// en lugar de "
                             "http://; en Windows, «Conectar a unidad de red»; en el Finder de macOS, «Conectarse al servidor»."))

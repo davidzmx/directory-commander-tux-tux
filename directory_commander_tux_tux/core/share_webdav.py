@@ -523,13 +523,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
 
     def _entries(self, local: str):
-        """Lo que hay en una carpeta, sin los enlaces que llevan fuera: carpetas primero, por nombre."""
+        """Lo que hay en una carpeta, sin los enlaces que llevan fuera ni, si así se comparte, los ocultos: carpetas primero, por nombre."""
         found = []
         try:
             with os.scandir(local) as entries:
                 for entry in entries:
                     try:
                         if entry.is_symlink() and not base.inside(self.share.root, entry.path):
+                            continue
+                        if not base.visible(local, entry.name, self.share.settings.show_hidden):
                             continue
                         st = entry.stat()
                         found.append((entry.name, entry.is_dir(), st))
