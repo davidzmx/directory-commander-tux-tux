@@ -1,0 +1,23 @@
+name: macOS
+# macOS aún no está soportado del todo: sus pruebas van en este flujo aparte para ver qué falla sin poner en rojo el CI. Además, GitHub
+# cancela a menudo las tareas de macOS sin empezarlas, por falta de máquinas libres; aquí eso solo pone en rojo este flujo.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[dev]"
+      # Si una prueba tarda más de 5 minutos, escribe en el registro dónde está parada.
+      - run: python -m pytest tests -q -o faulthandler_timeout=300
+        env:
+          QT_QPA_PLATFORM: offscreen

@@ -10,10 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]  # macOS, aparte: macos.yml
     runs-on: ${{ matrix.os }}
-    # macOS aún no está soportado: sus pruebas se corren para ver qué falla, pero no ponen en rojo el CI mientras se adapta.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 45  # aquí tarda unos 20: pasado esto es que algo se ha quedado colgado
     steps:
       - uses: actions/checkout@v7
