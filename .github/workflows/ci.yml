@@ -16,8 +16,8 @@ jobs:
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 45  # aquí tarda unos 20: pasado esto es que algo se ha quedado colgado
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Bibliotecas de sistema que necesita Qt
