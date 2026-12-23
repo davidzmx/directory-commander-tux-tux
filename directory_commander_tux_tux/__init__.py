@@ -3,7 +3,7 @@
 APP_NAME = "Directory Commander Tux Tux"
 APP_ID = "directory-commander-tux-tux"
 REPO_URL = "https://github.com/davidzmx/directory-commander-tux-tux"
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 
 _QT_MEDIA_DLLS = None  # se guarda: al soltarlo, Windows deja de buscar ahí
