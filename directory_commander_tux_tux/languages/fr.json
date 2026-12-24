@@ -2775,6 +2775,10 @@
     "El texto, también en documentos": "Le texte, aussi dans les documents",
     "Busca el texto dentro de Word, Excel, PowerPoint, OpenDocument y PDF. No en los .doc y .xls antiguos, ni en los PDF escaneados, que son imágenes": "Cherche le texte dans les fichiers Word, Excel, PowerPoint, OpenDocument et PDF. Pas dans les anciens .doc et .xls, ni dans les PDF numérisés, qui sont des images",
     "el texto de los documentos (Office, PDF)": "le texte des documents (Office, PDF)",
-    "En {server} no se miró dentro de {count} documentos (Office, PDF): habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "Sur {server}, {count} documents (Office, PDF) n'ont pas été examinés : il faudrait les télécharger. Cochez « Lire les fichiers du serveur » pour le faire (jusqu'à {size} chacun)"
+    "En {server} no se miró dentro de {count} documentos (Office, PDF): habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "Sur {server}, {count} documents (Office, PDF) n'ont pas été examinés : il faudrait les télécharger. Cochez « Lire les fichiers du serveur » pour le faire (jusqu'à {size} chacun)",
+    "Duplicar…": "Dupliquer…",
+    "Un perfil nuevo con los mismos datos, para cambiar solo lo que haga falta": "Un nouveau profil avec les mêmes données, pour ne changer que le nécessaire",
+    "{name} (copia)": "{name} (copie)",
+    "{name} (copia {number})": "{name} (copie {number})"
   }
 }

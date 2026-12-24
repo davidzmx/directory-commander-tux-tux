@@ -911,3 +911,48 @@ def test_a_session_with_remote_tabs_reconnects_them(window, server, answers):
     restored = next(v for v in window.groups[1].views() if remote.is_remote(v.path))
     assert wait_until(lambda: "sigue.txt" in {entry.name for entry in restored.model.entries}, 10)
     assert len(answers["passwords"]) == 1  # la contraseña ya estaba en el llavero: solo se pidió la primera vez
+
+
+def test_a_profile_is_duplicated_with_a_free_name_and_its_copy_can_be_changed(window, memory_keyring, monkeypatch):
+    from directory_commander_tux_tux.ui.sftp import ProfileDialog, SftpPage, copy_name
+    assert copy_name("Casa", ["casa (copia)", "Casa (copia 2)"]) == "Casa (copia 3)"
+    window.config[sftp.PROFILES_KEY].append({"name": "Pruebas (copia)", "host": "otro.org", "user": "ana"})
+    page = SftpPage(window.config)
+    seen = []
+
+    def fake_exec(dialog):
+        seen.append((dialog.name.text(), dialog.host.text(), dialog.port.value(), dialog.user.text(), dialog.save_password.isChecked()))
+        dialog.folder.setText("/srv/web")
+        dialog.password.setText("nueva")
+        dialog._accept()
+        return dialog.result() == dialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ProfileDialog, "exec", fake_exec)
+    page.list.setCurrentRow(0)
+    original = page._profiles[0]
+    page.duplicate()
+    assert seen == [("Pruebas (copia 2)", original.host, original.port, original.user, True)]
+    assert page.list.currentRow() == 1 and page.list.count() == 3 and page.list.item(1).text().startswith("Pruebas (copia 2)")
+    copy = page._profiles[1]
+    assert copy.folder == "/srv/web" and copy.server == original.server and page._profiles[0] == original
+    page.apply_to(window.config)
+    names = [item["name"] for item in window.config[sftp.PROFILES_KEY]]
+    assert names == ["Pruebas", "Pruebas (copia 2)", "Pruebas (copia)"]
+    assert remote.stored_password(original.server) == "nueva"  # la contraseña es del servidor: la comparten
+
+
+def test_removing_a_duplicate_keeps_the_password_the_other_profile_uses(window, memory_keyring):
+    from directory_commander_tux_tux.ui.sftp import SftpPage
+    first = dict(window.config[sftp.PROFILES_KEY][0])
+    window.config[sftp.PROFILES_KEY].append({**first, "name": "Otra carpeta", "folder": "/tmp"})
+    server = remote.profile_from(first).server
+    remote.store_password(server, "guardada")
+    page = SftpPage(window.config)
+    page.list.setCurrentRow(1)
+    page.remove()
+    page.apply_to(window.config)
+    assert remote.stored_password(server) == "guardada"
+    page.list.setCurrentRow(0)
+    page.remove()
+    page.apply_to(window.config)
+    assert remote.stored_password(server) is None and window.config[sftp.PROFILES_KEY] == []

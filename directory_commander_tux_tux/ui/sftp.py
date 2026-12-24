@@ -2,6 +2,7 @@
 y abrir o previsualizar archivos de un servidor descargándolos a una carpeta temporal."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import tempfile
@@ -288,6 +289,15 @@ class ProfileDialog(QDialog):
 
 
 # ------------------------------------------------------------------ la página de las preferencias
+def copy_name(name: str, taken) -> str:
+    """«Nombre (copia)», o «Nombre (copia 2)»… el primero que no esté usado."""
+    used = {item.casefold() for item in taken}
+    candidate, number = tr("{name} (copia)", name=name), 2
+    while candidate.casefold() in used:
+        candidate, number = tr("{name} (copia {number})", name=name, number=number), number + 1
+    return candidate
+
+
 class SftpPage(QWidget):
     """Los perfiles guardados y qué se hace con los archivos de un servidor."""
 
@@ -303,13 +313,16 @@ class SftpPage(QWidget):
         add.clicked.connect(self.add)
         self.edit_button = QPushButton(tr("Editar…"))
         self.edit_button.clicked.connect(self.edit)
+        self.duplicate_button = QPushButton(tr("Duplicar…"))
+        self.duplicate_button.setToolTip(tr("Un perfil nuevo con los mismos datos, para cambiar solo lo que haga falta"))
+        self.duplicate_button.clicked.connect(self.duplicate)
         self.remove_button = QPushButton(tr("Eliminar"))
         self.remove_button.clicked.connect(self.remove)
         self.forget_button = QPushButton(tr("Olvidar la contraseña"))
         self.forget_button.setToolTip(tr("La borra del llavero del sistema: se volverá a pedir al conectar"))
         self.forget_button.clicked.connect(self.forget)
         buttons = QVBoxLayout()
-        for button in (add, self.edit_button, self.remove_button, self.forget_button):
+        for button in (add, self.edit_button, self.duplicate_button, self.remove_button, self.forget_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         row = QHBoxLayout()
@@ -371,7 +384,7 @@ class SftpPage(QWidget):
 
     def _update_buttons(self, *_args) -> None:
         chosen = self.list.currentRow() >= 0
-        for button in (self.edit_button, self.remove_button, self.forget_button):
+        for button in (self.edit_button, self.duplicate_button, self.remove_button, self.forget_button):
             button.setEnabled(chosen)
 
     def add(self) -> None:
@@ -391,18 +404,38 @@ class SftpPage(QWidget):
         dialog = ProfileDialog(old, taken=[profile.name for index, profile in enumerate(self._profiles) if index != row], parent=self)
         if dialog.exec():
             new = dialog.profile()
-            if new.server != old.server or not new.save_password:
-                self._forgotten.add(old.server)
-            self._remember_password(new, dialog.typed_password())
             self._profiles[row] = new
+            if new.server != old.server or not new.save_password:
+                self._forget_if_unused(old.server)
+            self._remember_password(new, dialog.typed_password())
             self.list.item(row).setText(self._item_text(new))
+
+    def duplicate(self) -> None:
+        """Abre una copia del elegido con otro nombre; se añade debajo de él al aceptarla."""
+        row = self.list.currentRow()
+        if row < 0:
+            return
+        taken = [profile.name for profile in self._profiles]
+        copy = dataclasses.replace(self._profiles[row], name=copy_name(self._profiles[row].name, taken))
+        dialog = ProfileDialog(copy, taken=taken, parent=self)
+        if dialog.exec():
+            profile = dialog.profile()
+            self._remember_password(profile, dialog.typed_password())
+            self._profiles.insert(row + 1, profile)
+            self.list.insertItem(row + 1, QListWidgetItem(self._item_text(profile)))
+            self.list.setCurrentRow(row + 1)
 
     def remove(self) -> None:
         row = self.list.currentRow()
         if row >= 0:
-            self._forgotten.add(self._profiles.pop(row).server)
+            self._forget_if_unused(self._profiles.pop(row).server)
             self.list.takeItem(row)
             self._update_buttons()
+
+    def _forget_if_unused(self, server: str) -> None:
+        """La contraseña es del servidor, no del perfil: se deja si otro perfil del mismo servidor la quiere guardada."""
+        if not any(profile.server == server and profile.save_password for profile in self._profiles):
+            self._forgotten.add(server)
 
     def forget(self) -> None:
         row = self.list.currentRow()

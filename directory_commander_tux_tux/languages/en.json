@@ -2774,6 +2774,10 @@
     "El texto, también en documentos": "Text in documents too",
     "Busca el texto dentro de Word, Excel, PowerPoint, OpenDocument y PDF. No en los .doc y .xls antiguos, ni en los PDF escaneados, que son imágenes": "Searches the text inside Word, Excel, PowerPoint, OpenDocument and PDF files. Not in old .doc and .xls files, nor in scanned PDFs, which are images",
     "el texto de los documentos (Office, PDF)": "the text of the documents (Office, PDF)",
-    "En {server} no se miró dentro de {count} documentos (Office, PDF): habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "On {server} {count} documents (Office, PDF) were not looked inside: they would have to be downloaded. Tick “Read the server's files” to do it (up to {size} each)"
+    "En {server} no se miró dentro de {count} documentos (Office, PDF): habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "On {server} {count} documents (Office, PDF) were not looked inside: they would have to be downloaded. Tick “Read the server's files” to do it (up to {size} each)",
+    "Duplicar…": "Duplicate…",
+    "Un perfil nuevo con los mismos datos, para cambiar solo lo que haga falta": "A new profile with the same details, so you only change what you need",
+    "{name} (copia)": "{name} (copy)",
+    "{name} (copia {number})": "{name} (copy {number})"
   }
 }
