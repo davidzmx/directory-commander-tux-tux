@@ -2761,6 +2761,16 @@
     "lleva": "tem",
     "lleva alguna": "tem alguma",
     "no lleva ninguna": "não tem nenhuma",
-    "Etiqueta:": "Etiqueta:"
+    "Etiqueta:": "Etiqueta:",
+    "Copiar directamente desde este servidor a otros": "Copiar diretamente deste servidor para outros",
+    "Al copiar a otro servidor SFTP, este se lo envía con scp sin pasar por tu equipo. Para entrar en el otro usa tu agente SSH, que se le reenvía mientras dura la copia: quien administre este servidor podría usarlo entonces para entrar donde entran tus claves. Actívalo solo en un servidor de confianza": "Ao copiar para outro servidor SFTP, este o envia com scp sem passar pelo seu computador. Para entrar no outro, usa o seu agente SSH, que é repassado a ele enquanto dura a cópia: quem administra este servidor poderia usá-lo então para entrar onde as suas chaves entram. Ative apenas em um servidor de confiança",
+    "no se pudo escribir en {server}": "não foi possível escrever em {server}",
+    "el agente SSH de este equipo no tiene ninguna clave": "o agente SSH deste computador não tem nenhuma chave",
+    "{server} no deja ejecutar órdenes ({exc})": "{server} não permite executar comandos ({exc})",
+    "scp terminó con el código {status}": "scp terminou com o código {status}",
+    "{count} archivos se copiaron dentro del propio servidor": "{count} arquivos foram copiados dentro do próprio servidor",
+    "Este servidor no copia por sí mismo": "Este servidor não copia sozinho",
+    "{count} archivos se copiaron directamente de {source} a {target}": "{count} arquivos foram copiados diretamente de {source} para {target}",
+    "No se pudo copiar directamente de {source} a {target}: {reason}. Se copió pasando por este equipo": "Não foi possível copiar diretamente de {source} para {target}: {reason}. A cópia passou por este computador"
   }
 }

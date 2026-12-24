@@ -206,6 +206,8 @@ class Profile:
     save_password: bool = True
     protocol: str = "sftp"
     verify_cert: bool = True  # FTPS: comprobar que el certificado es de confianza
+    # SFTP: que este servidor envíe él mismo lo copiado a otro, con el agente SSH de este equipo reenviado mientras dura la copia.
+    direct_copy: bool = False
 
     @property
     def server(self) -> str:
@@ -213,7 +215,8 @@ class Profile:
 
     def to_dict(self) -> dict:
         return {"name": self.name, "protocol": self.protocol, "host": self.host, "port": self.port, "user": self.user, "auth": self.auth,
-                "key_file": self.key_file, "folder": self.folder, "save_password": self.save_password, "verify_cert": self.verify_cert}
+                "key_file": self.key_file, "folder": self.folder, "save_password": self.save_password, "verify_cert": self.verify_cert,
+                "direct_copy": self.direct_copy}
 
 
 def profile_from(raw) -> Profile | None:
@@ -231,7 +234,8 @@ def profile_from(raw) -> Profile | None:
     auth = raw.get("auth") if raw.get("auth") in AUTH_KINDS and protocol == "sftp" else "password"  # FTP solo sabe de contraseñas
     folder = str(raw.get("folder") or "").strip()
     return Profile(name, host, port, user, auth, str(raw.get("key_file") or "").strip() if protocol == "sftp" else "",
-                   posixpath.normpath(folder) if folder else "", raw.get("save_password") is not False, protocol, raw.get("verify_cert") is not False)
+                   posixpath.normpath(folder) if folder else "", raw.get("save_password") is not False, protocol, raw.get("verify_cert") is not False,
+                   raw.get("direct_copy") is True and protocol == "sftp")
 
 
 def clean_profiles(raw) -> list[dict]:
@@ -491,13 +495,17 @@ class Connection:
                 self.close()
                 raise ConnectionLost(self.server) from exc
 
-    def exec_channel(self, command: str):
-        """Una orden en el servidor, en su propio canal, sin terminal. Quien la usa lee sus salidas y cierra el canal."""
+    def exec_channel(self, command: str, forward_agent: bool = False):
+        """Una orden en el servidor, en su propio canal, sin terminal. Quien la usa lee sus salidas y cierra el canal. Con `forward_agent`,
+        la orden puede usar el agente SSH de este equipo, sin recibir las claves, hasta que se cierra el canal."""
         with self.lock:
             self.ensure()
             channel = self.client.get_transport().open_session(timeout=OPERATION_TIMEOUT)
         try:
             channel.settimeout(OPERATION_TIMEOUT)
+            if forward_agent:
+                import paramiko.agent
+                channel.agent_handler = paramiko.agent.AgentRequestHandler(channel)  # se cierra con el canal
             channel.exec_command(command)
         except BaseException:
             channel.close()
@@ -550,7 +558,7 @@ class FtpConnection(Connection):
     def new_sftp(self):
         return self._client()
 
-    def exec_channel(self, command: str):
+    def exec_channel(self, command: str, forward_agent: bool = False):
         raise OSError(tr("Un servidor FTP no ejecuta órdenes"))
 
     def close(self) -> None:
@@ -585,7 +593,7 @@ class DavConnection(FtpConnection):
     def ensure(self) -> None:
         Connection.ensure(self)
 
-    def exec_channel(self, command: str):
+    def exec_channel(self, command: str, forward_agent: bool = False):
         raise OSError(tr("Un servidor WebDAV no ejecuta órdenes"))
 
 
@@ -704,6 +712,68 @@ def exists(path: str) -> bool:
         return True
     except OSError:
         return False
+
+
+CHANNEL_POLL_SECONDS = 0.02
+
+
+def run_channel(channel, on_output, on_errors, is_cancelled, connection, stdin: bytes = b"", seconds: float | None = None,
+                on_wait=None) -> int | None:
+    """Envía `stdin`, lee las dos salidas a la vez y espera a que termine. None si se canceló o pasó el tiempo. Lee las dos a la vez porque
+    si una se llena, el servidor deja de enviar la otra y nadie terminaría. `on_wait()`: mientras no llega nada; puede lanzar una excepción
+    para parar."""
+    if stdin:
+        channel.sendall(stdin)
+    channel.shutdown_write()
+    deadline = None if seconds is None else time.monotonic() + seconds
+    while True:
+        if (is_cancelled and is_cancelled()) or (deadline is not None and time.monotonic() > deadline):
+            return None
+        busy = False
+        if channel.recv_ready():
+            on_output(channel.recv(65536))
+            busy = True
+        if channel.recv_stderr_ready():
+            on_errors(channel.recv_stderr(65536))
+            busy = True
+        if not busy:
+            if channel.exit_status_ready():
+                return channel.recv_exit_status()
+            if not connection.alive:
+                raise ConnectionLost(connection.server)
+            if on_wait is not None:
+                on_wait()
+            time.sleep(CHANNEL_POLL_SECONDS)
+
+
+COPY_DATA_STEP = 16 * 1024 ** 2
+
+
+class CopyUnsupported(OSError):
+    """El servidor no sabe copiar por sí mismo: se copia leyendo y escribiendo desde este equipo."""
+
+
+def copy_data(sftp, source: str, target: str, on_step) -> None:
+    """Copia `source` en `target` dentro del servidor, con la extensión «copy-data» del sftp-server de OpenSSH: no pasa nada por la red.
+    Va por trozos para poder contar y cancelar: `on_step(bytes copiados hasta ahora)` puede lanzar una excepción para parar."""
+    if not hasattr(sftp, "_request"):
+        raise CopyUnsupported(tr("Este servidor no copia por sí mismo"))
+    from paramiko.sftp import CMD_EXTENDED, int64
+
+    with sftp.open(source, "rb") as fin, sftp.open(target, "wb") as fout:
+        offset = 0
+        while True:
+            try:
+                sftp._request(CMD_EXTENDED, "copy-data", fin.handle, int64(offset), int64(COPY_DATA_STEP), fout.handle, int64(offset))
+            except EOFError:
+                return  # el último trozo era más corto: ya está todo
+            except OSError as exc:
+                # paramiko no da el código: «Operation unsupported» es el texto del de OpenSSH, y de casi todos.
+                if offset == 0 and exc.errno is None and "support" in str(exc).lower():
+                    raise CopyUnsupported(str(exc)) from exc
+                raise
+            offset += COPY_DATA_STEP
+            on_step(offset)
 
 
 def read_bytes(path: str, limit: int) -> bytes:

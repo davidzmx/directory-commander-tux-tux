@@ -476,3 +476,16 @@ def test_the_renamed_remote_pane_option_keeps_its_place_and_hidden_state(previou
     assert current in layout["order"] and previous not in layout["order"]
     assert layout["order"].index(current) == old[::-1].index(previous)
     assert layout["hidden"] == [current]
+
+
+def test_copying_directly_to_other_servers_is_an_sftp_choice_off_by_default(window):
+    dialog = sftp.ProfileDialog()
+    assert dialog.form.isRowVisible(dialog.direct_copy) and not dialog.direct_copy.isChecked()
+    assert "agente SSH" in dialog.direct_copy.toolTip()
+    dialog.host.setText("nas.lan")
+    dialog.user.setText("ana")
+    dialog.direct_copy.setChecked(True)
+    profile = dialog.profile()
+    assert profile.direct_copy and sftp.ProfileDialog(profile).direct_copy.isChecked()
+    dialog.protocol.setCurrentIndex(dialog.protocol.findData("ftp"))
+    assert not dialog.form.isRowVisible(dialog.direct_copy) and not dialog.profile().direct_copy

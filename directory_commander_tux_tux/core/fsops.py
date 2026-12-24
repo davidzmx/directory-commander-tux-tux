@@ -229,6 +229,7 @@ class OpResult:
     # (nombre que tenía, nombre que tiene): archivos existentes apartados para dejar sitio al nuevo.
     renamed: list[tuple[str, str]] = field(default_factory=list)
     summary: str = ""  # lo que se dice al terminar, en lugar de «terminado»
+    notes: list[str] = field(default_factory=list)  # lo que conviene saber de cómo se hizo: se anota en el registro y se dice al terminar
 
     @property
     def ok(self) -> bool:

@@ -6175,6 +6175,8 @@ class MainWindow(CollectionCommands, ExtraCommands, QMainWindow):
         self._refresh_all()
         for path, message in result.errors:
             self.log.log(f"{title}: {path}: {message}")
+        for note in result.notes:
+            self.log.log(f"{title}: {note}")
         if result.cancelled:
             self._report(tr("{title}: cancelado", title=title))
         elif result.errors:
@@ -6184,7 +6186,10 @@ class MainWindow(CollectionCommands, ExtraCommands, QMainWindow):
                 self._job_error_dialog(title, result)
         else:
             detail = tr(" ({skipped} omitidos)", skipped=result.skipped) if result.skipped else ""
-            self.statusBar().showMessage(result.summary or tr("{title}: terminado{detail}", title=title, detail=detail), 8000 if result.summary else 5000)
+            text = result.summary or tr("{title}: terminado{detail}", title=title, detail=detail)
+            if result.notes:
+                text += " · " + " · ".join(result.notes)
+            self.statusBar().showMessage(text, 8000 if result.summary or result.notes else 5000)
 
     def _job_error_dialog(self, title: str, result: OpResult) -> None:
         sample = "\n".join(f"{os.path.basename(p)}: {m}" for p, m in result.errors[:5])

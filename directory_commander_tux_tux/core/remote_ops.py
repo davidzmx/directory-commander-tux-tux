@@ -10,7 +10,7 @@ import posixpath
 import stat
 from dataclasses import dataclass
 
-from . import fsops, listing, remote
+from . import direct_copy, fsops, listing, remote
 from .fsops import Action, Cancelled, Collision, OpResult, ProgressSink, TransferState, MTIME_TOLERANCE, PART_SUFFIX, CHUNK
 from .i18n import tr
 
@@ -80,7 +80,18 @@ class _RemoteSide:
 
     def __init__(self, path: str) -> None:
         self.server = remote.server_of(path)
-        self.sftp = remote.connection_for(path).new_sftp()
+        self.connection = remote.connection_for(path)
+        self.sftp = self.connection.new_sftp()
+
+    def copy_inside(self, source: str, target: str, on_step) -> None:
+        """En el propio servidor, sin pasar por la red. CopyUnsupported si no sabe: se recuerda para no volver a intentarlo."""
+        if getattr(self.connection, "copy_data", True) is False:
+            raise remote.CopyUnsupported(tr("Este servidor no copia por sí mismo"))
+        try:
+            remote.copy_data(self.sftp, remote.inner_of(source), remote.inner_of(target), on_step)
+        except remote.CopyUnsupported:
+            self.connection.copy_data = False
+            raise
 
     def join(self, folder: str, name: str) -> str:
         return remote.join(folder, name)
@@ -210,6 +221,8 @@ class _Copy:
         self.bytes_done = 0
         self.skip_identical = False
         self.same_server = source.remote and target.remote and source.server == target.server
+        self.route = None  # de un servidor a otro, si su perfil lo permite: la pone `transfer`
+        self.inside = 0  # copiados en el propio servidor
 
     def add(self, nbytes: int) -> None:
         self.bytes_done += nbytes
@@ -349,13 +362,14 @@ class _Copy:
         partial = dest + PART_SUFFIX
         self.begin(self.src_side.name(src), info.size)
         try:
-            with self.src_side.open_read(src) as fin, self.dest_side.open_write(partial) as fout:
-                while chunk := fin.read(CHUNK):
-                    self.sink.check()
-                    if self.state.skip_requested:
-                        raise fsops._SkipFile()
-                    fout.write(chunk)
-                    self.add(len(chunk))
+            if not self._copied_by_servers(src, info, partial):
+                with self.src_side.open_read(src) as fin, self.dest_side.open_write(partial) as fout:
+                    while chunk := fin.read(CHUNK):
+                        self.sink.check()
+                        if self.state.skip_requested:
+                            raise fsops._SkipFile()
+                        fout.write(chunk)
+                        self.add(len(chunk))
             try:
                 self.dest_side.set_mtime(partial, info.mtime)
             except OSError:
@@ -379,6 +393,38 @@ class _Copy:
         self.result.done += 1
         return True
 
+    def _reached(self, done: int) -> None:
+        """Lo que lleva copiado un servidor: se cuenta, y se para si se ha cancelado o se salta el archivo."""
+        self.sink.check()
+        if self.state.skip_requested:
+            raise fsops._SkipFile()
+        done = min(done, self.state.current_size)
+        if done > self.state.current_done:
+            self.add(done - self.state.current_done)
+
+    def _copied_by_servers(self, src: str, info, partial: str) -> bool:
+        """Sin pasar los datos por este equipo, si se puede: dentro del mismo servidor, o de uno a otro. False si hay que copiarlo de aquí."""
+        if self.same_server and not info.is_link:
+            try:
+                self.src_side.copy_inside(src, partial, self._reached)
+            except remote.CopyUnsupported:
+                return False
+            self.inside += 1
+        elif self.route is not None and not info.is_link and info.size >= direct_copy.MIN_SIZE:
+            def progress() -> None:
+                found = self.dest_side.stat(partial)
+                self._reached(found.size if found is not None else 0)
+
+            try:
+                self.route.send(remote.inner_of(src), remote.inner_of(partial), progress)
+            except direct_copy.Unavailable:
+                self._discard(partial)
+                return False
+        else:
+            return False
+        self._reached(info.size)
+        return True
+
     def _discard(self, partial: str) -> None:
         try:
             if self.dest_side.stat(partial) is not None:
@@ -396,6 +442,8 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False, policy: Coll
     result = OpResult()
     sink.transfer = TransferState()
     sides = []
+    routes: dict = {}
+    inside = 0
     try:
         target = _side(dest_dir)
         sides.append(target)
@@ -415,6 +463,10 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False, policy: Coll
         state.total_bytes, state.total_items, state.ready = sum(size for size, _ in sizes), sum(count for _, count in sizes), True
         for src, side in groups:
             job = _Copy(side, target, move, policy, sink, state.total_bytes, result, ask)
+            key = remote.server_of(src) if remote.is_remote(src) else ""
+            if key and key not in routes:
+                routes[key] = direct_copy.route_for(src, dest_dir)
+            job.route = routes.get(key)
             before = (len(result.errors), result.skipped)
             try:
                 job.run(src, dest_dir, new_name)
@@ -423,6 +475,7 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False, policy: Coll
             if move and remote.is_remote(src) and (len(result.errors), result.skipped) == before:
                 listing.forget_remote_entries([src])  # ya no está ahí: deja de estar en los resultados de una búsqueda
             policy = job.policy  # lo elegido «para todos» vale también para los siguientes
+            inside += job.inside
     except Cancelled:
         result.cancelled = True
     except OSError as exc:
@@ -430,7 +483,28 @@ def transfer(sources: list[str], dest_dir: str, move: bool = False, policy: Coll
     finally:
         for side in sides:
             side.close()
+        for route in routes.values():
+            if route is not None:
+                route.close()
+    result.notes += _route_notes(routes, inside)
     return result
+
+
+def _route_notes(routes: dict, inside: int) -> list[str]:
+    """Lo que se copió sin pasar por este equipo, y por qué no se pudo cuando se pidió."""
+    notes = []
+    if inside:
+        notes.append(tr("{count} archivos se copiaron dentro del propio servidor", count=inside))
+    for route in routes.values():
+        if route is None:
+            continue
+        source, target = remote.short_server(route.source.server), remote.short_server(route.target.server)
+        if route.sent:
+            notes.append(tr("{count} archivos se copiaron directamente de {source} a {target}", count=route.sent, source=source, target=target))
+        if route.unavailable:
+            notes.append(tr("No se pudo copiar directamente de {source} a {target}: {reason}. Se copió pasando por este equipo",
+                            source=source, target=target, reason=route.unavailable))
+    return notes
 
 
 def delete_paths(paths: list[str], sink: ProgressSink | None = None) -> OpResult:

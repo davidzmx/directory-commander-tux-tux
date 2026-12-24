@@ -90,6 +90,11 @@ class ProfileDialog(QDialog):
         self.verify_cert = QCheckBox(tr("Comprobar el certificado del servidor"))
         self.verify_cert.setToolTip(tr("Desactívalo solo con un servidor tuyo que tenga un certificado hecho por ti mismo"))
         self.verify_cert.setChecked(profile.verify_cert if profile else True)
+        self.direct_copy = QCheckBox(tr("Copiar directamente desde este servidor a otros"))
+        self.direct_copy.setToolTip(tr("Al copiar a otro servidor SFTP, este se lo envía con scp sin pasar por tu equipo. Para entrar en el otro "
+                                       "usa tu agente SSH, que se le reenvía mientras dura la copia: quien administre este servidor podría usarlo "
+                                       "entonces para entrar donde entran tus claves. Actívalo solo en un servidor de confianza"))
+        self.direct_copy.setChecked(bool(profile and profile.direct_copy))
         self.plain_warning = QLabel(tr("Con FTP sin cifrar, la contraseña y los archivos viajan a la vista de cualquiera que esté en la red. "
                                        "Úsalo solo en una red de confianza, o elige FTPS si el servidor lo admite."))
         self._ftp_warning = self.plain_warning.text()
@@ -116,6 +121,7 @@ class ProfileDialog(QDialog):
         form.addRow(tr("Carpeta inicial:"), self.folder)
         form.addRow("", self.verify_cert)
         form.addRow("", self.save_password)
+        form.addRow("", self.direct_copy)
         form.addRow("", self.save_profile)
         self.form = form
         self._stored = profile  # para probar sin volver a escribir la contraseña guardada
@@ -155,6 +161,7 @@ class ProfileDialog(QDialog):
         if not ssh:
             self.auth.setCurrentIndex(self.auth.findData("password"))
         self.form.setRowVisible(self.auth, ssh)
+        self.form.setRowVisible(self.direct_copy, ssh)
         self.form.setRowVisible(self.key_row, ssh)
         self.form.setRowVisible(self.verify_cert, protocol in ("ftps", "webdavs"))
         self.user.setPlaceholderText("" if ssh else tr("Vacío: anónimo"))
@@ -190,7 +197,7 @@ class ProfileDialog(QDialog):
         return remote.profile_from({"name": name, "protocol": self.protocol.currentData(), "host": host, "port": self.port.value(),
                                     "user": self.user.text().strip(), "auth": self.auth.currentData(), "key_file": self.key_file.text().strip(),
                                     "folder": self.folder.text().strip(), "save_password": self.save_password.isChecked(),
-                                    "verify_cert": self.verify_cert.isChecked()})
+                                    "verify_cert": self.verify_cert.isChecked(), "direct_copy": self.direct_copy.isChecked()})
 
     def _problem(self, profile: remote.Profile | None) -> str:
         if profile is None:

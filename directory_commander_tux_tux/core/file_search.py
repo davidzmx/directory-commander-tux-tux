@@ -595,7 +595,6 @@ SERVER_COMMAND = "env LC_ALL=C.UTF-8 xargs -0 -x find"
 # Sin «!» ni redirecciones fuera de las comillas: así lo entiende también un intérprete que no es sh, como csh o fish.
 _PROBE = "env LC_ALL=C sh -c 'exec 2>/dev/null; find --version; echo @@; xargs --version; echo @@; grep -V; echo @@; echo x | grep -qP x && echo P'"
 _PROBE_SECONDS = 10.0
-_SERVER_POLL_SECONDS = 0.02
 # Tipo, tipo al que lleva si es un enlace, tamaño, fechas, permisos y la ruta, que va la última: puede llevar tabuladores.
 _SERVER_RECORD = "F%y\\t%Y\\t%s\\t%T@\\t%A@\\t%m\\t%p\\0"
 _SERVER_FOLDER = "D%p\\0"
@@ -608,36 +607,11 @@ class ServerTools:
     perl_regex: bool = False  # grep -P
 
 
-def _run_channel(channel, on_output, on_errors, is_cancelled, connection, stdin: bytes = b"", seconds: float | None = None) -> int | None:
-    """Envía `stdin`, lee las dos salidas a la vez y espera a que termine. None si se canceló o pasó el tiempo. Lee las dos a la vez porque
-    si una se llena, el servidor deja de enviar la otra y nadie terminaría."""
-    from . import remote
-
-    if stdin:
-        channel.sendall(stdin)
-    channel.shutdown_write()
-    deadline = None if seconds is None else time.monotonic() + seconds
-    while True:
-        if (is_cancelled and is_cancelled()) or (deadline is not None and time.monotonic() > deadline):
-            return None
-        busy = False
-        if channel.recv_ready():
-            on_output(channel.recv(65536))
-            busy = True
-        if channel.recv_stderr_ready():
-            on_errors(channel.recv_stderr(65536))
-            busy = True
-        if not busy:
-            if channel.exit_status_ready():
-                return channel.recv_exit_status()
-            if not connection.alive:
-                raise remote.ConnectionLost(connection.server)
-            time.sleep(_SERVER_POLL_SECONDS)
-
-
 def server_tools(connection) -> ServerTools:
     """Qué hay en el servidor para buscar en él mismo. Se pregunta una vez por conexión; si no deja ejecutar órdenes, como las cuentas solo
     SFTP, o no es el `find` de GNU, nada: se recorre carpeta a carpeta. Se mira lo que responde, no solo si termina bien."""
+    from . import remote
+
     tools = getattr(connection, "search_tools", None)
     if tools is not None:
         return tools
@@ -648,7 +622,7 @@ def server_tools(connection) -> ServerTools:
         channel = None
         try:
             channel = exec_channel(_PROBE)
-            _run_channel(channel, output.extend, lambda _data: None, None, connection, seconds=_PROBE_SECONDS)
+            remote.run_channel(channel, output.extend, lambda _data: None, None, connection, seconds=_PROBE_SECONDS)
         except Exception:  # noqa: BLE001 - lo rechace como lo rechace, se busca de la otra forma
             output.clear()
         finally:
@@ -724,7 +698,7 @@ def _search_with_find(state: dict, root: str, connection, tools: ServerTools, se
     channel = connection.exec_channel(SERVER_COMMAND)
     try:
         arguments = b"".join(os.fsencode(word) + b"\0" for word in command.argv[1:])
-        status = _run_channel(channel, output, errors.extend, is_cancelled, connection, stdin=arguments)
+        status = remote.run_channel(channel, output, errors.extend, is_cancelled, connection, stdin=arguments)
     finally:
         channel.close()  # al cancelar, `find` muere en cuanto vuelve a escribir: ya no hay quien lo lea
     if status is None:
