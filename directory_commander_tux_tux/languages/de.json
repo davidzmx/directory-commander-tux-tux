@@ -2695,7 +2695,7 @@
     "Un servidor no da la fecha de creación: se usa la de modificación": "Ein Server liefert kein Erstellungsdatum: Das Änderungsdatum wird verwendet",
     "Se cortó la conexión con {server}: se muestra lo encontrado hasta entonces": "Die Verbindung zu {server} wurde unterbrochen: Das bis dahin Gefundene wird angezeigt",
     "Leer los archivos del servidor": "Dateien des Servers lesen",
-    "Para buscar texto en un servidor que no puede buscarlo él mismo (por FTP, o sin find y grep de GNU): descarga cada archivo, hasta {size}": "Um Text auf einem Server zu suchen, der das nicht selbst kann (per FTP oder ohne GNU find und grep): lädt jede Datei herunter, bis {size}",
+    "Para buscar texto en un servidor que no puede buscarlo él mismo (por FTP, o sin find y grep de GNU), o dentro de los documentos: descarga cada archivo, hasta {size}": "Um Text auf einem Server zu suchen, der das nicht selbst kann (per FTP oder ohne GNU find und grep), oder in Dokumenten: lädt jede Datei herunter, bis {size}",
     "En las carpetas de un servidor se usa su propio find si es el de GNU y deja ejecutar órdenes; si no, el programa le pide cada carpeta y comprueba él las reglas": "In den Ordnern eines Servers wird dessen eigenes find verwendet, wenn es GNU find ist und der Server Befehle zulässt; sonst fragt das Programm jeden Ordner ab und prüft die Regeln selbst",
     "find en {server}: {error}": "find auf {server}: {error}",
     "Para buscar el texto se leyeron {count} archivos de {server} ({size})": "Für die Textsuche wurden {count} Dateien von {server} gelesen ({size})",
@@ -2771,6 +2771,10 @@
     "{count} archivos se copiaron dentro del propio servidor": "{count} Dateien wurden innerhalb des Servers kopiert",
     "Este servidor no copia por sí mismo": "Dieser Server kopiert nicht selbst",
     "{count} archivos se copiaron directamente de {source} a {target}": "{count} Dateien wurden direkt von {source} nach {target} kopiert",
-    "No se pudo copiar directamente de {source} a {target}: {reason}. Se copió pasando por este equipo": "Direktes Kopieren von {source} nach {target} war nicht möglich: {reason}. Es wurde über diesen Computer kopiert"
+    "No se pudo copiar directamente de {source} a {target}: {reason}. Se copió pasando por este equipo": "Direktes Kopieren von {source} nach {target} war nicht möglich: {reason}. Es wurde über diesen Computer kopiert",
+    "El texto, también en documentos": "Text auch in Dokumenten",
+    "Busca el texto dentro de Word, Excel, PowerPoint, OpenDocument y PDF. No en los .doc y .xls antiguos, ni en los PDF escaneados, que son imágenes": "Sucht den Text in Word-, Excel-, PowerPoint-, OpenDocument- und PDF-Dateien. Nicht in alten .doc- und .xls-Dateien und nicht in gescannten PDFs, die Bilder sind",
+    "el texto de los documentos (Office, PDF)": "der Text der Dokumente (Office, PDF)",
+    "En {server} no se miró dentro de {count} documentos (Office, PDF): habría que descargarlos. Marca «Leer los archivos del servidor» para hacerlo (hasta {size} cada uno)": "Auf {server} wurde in {count} Dokumenten (Office, PDF) nicht gesucht: Sie müssten heruntergeladen werden. Aktivieren Sie „Dateien des Servers lesen“, um das zu tun (bis {size} pro Datei)"
   }
 }

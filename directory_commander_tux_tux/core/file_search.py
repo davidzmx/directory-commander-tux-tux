@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
 
-from . import archive, file_tags
+from . import archive, document_text, file_tags
 from .archive import REMOTE_PREFIXES
 from .i18n import tr
 from . import listing
@@ -63,7 +63,7 @@ def default_state() -> dict:
         "time": {"op": "ignore", "first": "00:00", "second": "23:59"},
         "size": {"op": "ignore", "first": 1.0, "second": 10.0, "unit": "MB"},
         "tag": {"op": "ignore", "name": ""},
-        "roots": [], "follow": True, "subfolders": True, "archives": False, "quiet": True, "remote_read": False,
+        "roots": [], "follow": True, "subfolders": True, "archives": False, "documents": True, "quiet": True, "remote_read": False,
         "exclude": default_excludes(), "exclude_hidden": False,
         "advanced": False, "clauses": [],
         "target": "source_new", "collection": DEFAULT_COLLECTION, "clear": True,
@@ -147,11 +147,16 @@ def _scan(handle, query: dict, matcher, is_cancelled) -> bool:
     return False
 
 
-def _content_matches(item: "Item", query: dict, matcher, is_cancelled) -> bool:
+def _content_matches(item: "Item", query: dict, matcher, is_cancelled, documents: bool = False) -> bool:
+    """`documents`: de un documento de Office o un PDF se lee su texto, no sus bytes. Con «documents_only» en `query`, lo demás ya lo ha
+    mirado `grep` y aquí no se vuelve a leer."""
     if item.is_dir:
         return False
+    document = documents and document_text.is_document(item.name)
+    if query.get("documents_only") and not document:
+        return True
     if item.server is not None:
-        return item.server.matches(item, query, matcher, is_cancelled)
+        return item.server.matches(item, query, matcher, is_cancelled, document)
     if is_remote_root(item.path):
         return False  # de un servidor del que no se pueden leer los archivos: no se da por encontrado lo que no se ha mirado
     try:
@@ -159,10 +164,14 @@ def _content_matches(item: "Item", query: dict, matcher, is_cancelled) -> bool:
             data = archive.read_member(item.path, _MAX_MEMBER_TEXT)
             if data is None:
                 return False
+            if document:
+                return document_text.matches(data, item.name, matcher, is_cancelled)
             encoding, skip = _encoding(data[:4], query)
             return bool(matcher(data[skip:].decode(encoding, "replace")))
         if not os.path.isfile(item.path):
             return False  # abrir una tubería o un dispositivo se quedaría esperando para siempre
+        if document:
+            return document_text.matches(item.path, item.name, matcher, is_cancelled)
         with open(item.path, "rb") as handle:
             return _scan(handle, query, matcher, is_cancelled)
     except OSError:
@@ -323,6 +332,7 @@ class Search:
     content_matcher: object = None
     rules: list = field(default_factory=list)
     is_cancelled: object = None
+    documents: bool = False  # buscar el texto dentro de los documentos de Office y los PDF
 
     def clause_matches(self, clause: dict, item: Item) -> bool:
         kind = clause.get("field")
@@ -330,7 +340,8 @@ class Search:
         if kind == "name":
             matched = bool(clause["matcher"](item.name)) if clause.get("matcher") else True
         elif kind == "content":
-            matched = _content_matches(item, clause.get("value", {}), clause["matcher"], self.is_cancelled) if clause.get("matcher") else True
+            matched = (_content_matches(item, clause.get("value", {}), clause["matcher"], self.is_cancelled, self.documents) if clause.get("matcher")
+                       else True)
         elif kind == "kind":
             matched = kind_matches(clause.get("value", {}), item)
         elif kind == "date":
@@ -346,10 +357,24 @@ class Search:
             matched = tag_matches({"op": "has", **clause.get("value", {})}, item)
         return matched != bool(clause.get("negate"))
 
+    def _unread(self, item: Item) -> bool:
+        """Un archivo de un servidor cuyo texto se pide en alguna regla y que no se puede leer. Si es un documento, se cuenta para decirlo."""
+        if item.is_dir or not is_remote_root(item.path) or (item.server is not None and item.server.channel is not None):
+            return False
+        if not any(clause.get("field") == "content" and clause.get("matcher") for clause in self.rules):
+            return False
+        if item.server is not None:
+            item.server.unread_documents += self.documents and document_text.is_document(item.name)
+        return True
+
     def matches(self, item: Item) -> bool:
         """Lo que cuesta poco primero: leer el contenido solo cuando todo lo demás ya coincide."""
         state = self.state
         if state.get("advanced"):
+            if state.get("documents_rest") and not (self.documents and document_text.is_document(item.name)):
+                return True
+            if self._unread(item):
+                return False  # sin leerlo no se sabe si contiene el texto, ni si no lo contiene: no se da por encontrado
             result = None
             for clause in self.rules:
                 if result is None or clause.get("join", "and") == "and":
@@ -370,13 +395,13 @@ class Search:
             return False
         if not tag_matches(state.get("tag", {}), item):
             return False
-        if self.content_matcher and not _content_matches(item, state["content"], self.content_matcher, self.is_cancelled):
+        if self.content_matcher and not _content_matches(item, state["content"], self.content_matcher, self.is_cancelled, self.documents):
             return False
         return True
 
 
 def prepare(state: dict, is_cancelled=None) -> Search:
-    search = Search(state, is_cancelled=is_cancelled)
+    search = Search(state, is_cancelled=is_cancelled, documents=bool(state.get("documents")))
     search.name_matcher = compile_text(state["name"])
     search.content_matcher = compile_text(state["content"], whole_word_when_exact=True)
     for clause in state.get("clauses", ()):
@@ -494,13 +519,18 @@ class _ServerFiles:
     para decirlo al terminar."""
 
     def __init__(self, connection, channel) -> None:
+        """Sin `channel`, no se lee nada: solo se cuentan los documentos que habría que descargar."""
         self.connection, self.channel = connection, channel
-        self.read_files = self.read_bytes = self.too_big = 0
+        self.read_files = self.read_bytes = self.too_big = self.unread_documents = 0
 
-    def matches(self, item: Item, query: dict, matcher, is_cancelled) -> bool:
+    def matches(self, item: Item, query: dict, matcher, is_cancelled, document: bool = False) -> bool:
+        """`document`: un documento de Office o un PDF se descarga entero (hasta el límite) para sacar su texto."""
         from . import remote
 
         if not item.regular:
+            return False
+        if self.channel is None:
+            self.unread_documents += document
             return False
         if item.size > REMOTE_READ_LIMIT:
             self.too_big += 1
@@ -513,6 +543,8 @@ class _ServerFiles:
                 counted = _Counted(handle)
                 self.read_files += 1
                 try:
+                    if document:
+                        return document_text.matches(_read_all(counted, REMOTE_READ_LIMIT), item.name, matcher, is_cancelled)
                     # Como UTF-8 también en Windows: es lo que usan los servidores, no la codificación de este equipo.
                     return _scan(counted, {**query, "utf8": True}, matcher, is_cancelled)
                 finally:
@@ -527,10 +559,25 @@ class _ServerFiles:
         if self.read_files:
             notes.append(tr("Para buscar el texto se leyeron {count} archivos de {server} ({size})", count=self.read_files, server=server,
                             size=_human_size(self.read_bytes)))
+        if self.unread_documents:
+            notes.append(tr("En {server} no se miró dentro de {count} documentos (Office, PDF): habría que descargarlos. Marca «Leer los archivos "
+                            "del servidor» para hacerlo (hasta {size} cada uno)", server=server, count=self.unread_documents,
+                            size=_human_size(REMOTE_READ_LIMIT)))
         if self.too_big:
             notes.append(tr("{count} archivos de {server} de más de {size} no se leyeron", count=self.too_big, server=server,
                             size=_human_size(REMOTE_READ_LIMIT)))
         return notes
+
+
+def _read_all(handle, limit: int) -> bytes:
+    """Hasta `limit` bytes: un canal puede dar menos de lo pedido sin haber llegado al final."""
+    data = bytearray()
+    while len(data) < limit:
+        chunk = handle.read(min(_CHUNK, limit - len(data)))
+        if not chunk:
+            break
+        data += chunk
+    return bytes(data)
 
 
 class _Counted:
@@ -726,14 +773,19 @@ def _search_server(state: dict, root: str, search: "Search", collector: "_Collec
         connection = remote.connection_for(root)
         server = connection.server
         tools = server_tools(connection)
-        needs_reading = _asks_for_text(state) and not (tools.find and all(_grep_tests(query, tools) is not None for query in _content_queries(state)))
-        if needs_reading and state.get("remote_read"):
+        asks = _asks_for_text(state)
+        needs_reading = asks and not (tools.find and all(_grep_tests(query, tools) is not None for query in _content_queries(state))
+                                      and not (state.get("advanced") and any(_clause_tests(clause, tools) is None for clause in state.get("clauses", ()))))
+        documents = asks and bool(state.get("documents"))  # los documentos hay que descargarlos siempre: `grep` no ve su texto
+        if (needs_reading or documents) and state.get("remote_read"):
             channel = connection.new_sftp()
             files = _ServerFiles(connection, channel)
         elif needs_reading:
             collector.found.notes.append(tr("En {server} no se busca el texto dentro de los archivos: habría que descargarlos. Marca «Leer los "
                                             "archivos del servidor» para hacerlo (hasta {size} cada uno)", server=remote.short_server(server),
                                             size=_human_size(REMOTE_READ_LIMIT)))
+        elif documents:
+            files = _ServerFiles(connection, None)  # sin leer nada: solo cuenta los documentos que no se han mirado, para decirlo
         if tools.find:
             if on_folder:
                 on_folder(remote.normalize(root))  # hasta que `find` diga por dónde va
@@ -874,8 +926,17 @@ def _grep_wildcards(word: str) -> str:
     return re.sub(r"[\\.^$+()\[{|]", lambda match: "\\" + match.group(), word).replace("*", ".*").replace("?", ".")
 
 
-def _grep_tests(query: dict, server: "ServerTools | None" = None) -> list[str] | None:
-    """`server`: lo que hay en el servidor en el que se va a ejecutar; si no, se ejecuta en este equipo."""
+def _documents_check() -> str:
+    return tr("el texto de los documentos (Office, PDF)")
+
+
+def _document_tests() -> list[str]:
+    return [token for pattern in document_text.name_patterns() for token in ("-o", "-iname", pattern)][1:]
+
+
+def _grep_tests(query: dict, server: "ServerTools | None" = None, documents: bool = False) -> list[str] | None:
+    """`server`: lo que hay en el servidor en el que se va a ejecutar; si no, se ejecuta en este equipo. `documents`: los documentos de Office
+    y los PDF no pasan por `grep`, que no ve su texto: se dejan pasar y los mira el programa después."""
     words = _words(query)
     if not words:
         return []
@@ -900,7 +961,10 @@ def _grep_tests(query: dict, server: "ServerTools | None" = None) -> list[str] |
     # Solo archivos normales, o enlaces a ellos: grep se quedaría esperando para siempre al leer una tubería o un dispositivo.
     # El `find` de macOS no tiene -xtype: un enlace se comprueba con `test -f`, que lo sigue.
     regular = ["-xtype", "f"] if server is not None or sys.platform != "darwin" else ["(", "-type", "f", "-o", "-type", "l", "-exec", "test", "-f", "{}", ";", ")"]
-    return [*regular, "-exec", "grep", *options, *patterns, "--", "{}", ";"]
+    grep = ["-exec", "grep", *options, *patterns, "--", "{}", ";"]
+    if documents:
+        return [*regular, "(", *_document_tests(), "-o", *grep, ")"]
+    return [*regular, *grep]
 
 
 def _date_tests(test: dict) -> list[str] | None:
@@ -953,8 +1017,15 @@ def _kind_tests(test: dict) -> list[str]:
     return []
 
 
-def _clause_tests(clause: dict, server: "ServerTools | None" = None) -> list[str] | None:
+def _clause_tests(clause: dict, server: "ServerTools | None" = None, documents: bool = False) -> list[str] | None:
     kind, value = clause.get("field"), clause.get("value", {})
+    if kind == "content" and documents:
+        tests = _grep_tests(value, server)
+        if not tests:
+            return tests
+        # Los documentos pasan siempre, también si la regla es «no contiene»: el programa vuelve a comprobar todas las reglas con ellos.
+        checked = ["!", "(", *tests, ")"] if clause.get("negate") else tests
+        return ["(", "(", "!", "-type", "d", "(", *_document_tests(), ")", ")", "-o", "(", *checked, ")", ")"]
     tests = {"name": lambda: _name_tests(value), "content": lambda: _grep_tests(value, server), "kind": lambda: _kind_tests(value), "date": lambda: _date_tests(value),
              "size": lambda: _size_tests(value)}.get(kind, lambda: None)()
     if tests is None:
@@ -985,11 +1056,12 @@ def build_command(state: dict, folders_to: str | None = None, server: "ServerToo
     servidor con el `find` de GNU, que escribe cada carpeta y cada resultado con sus datos en registros."""
     checks: list[str] = []
     tests: list[str] = []
+    documents = bool(state.get("documents")) and _asks_for_text(state)
     if state.get("advanced"):
         joined: list[str] = []
         count = 0
         for clause in state.get("clauses", ()):
-            part = _clause_tests(clause, server)
+            part = _clause_tests(clause, server, documents)
             if part is None:
                 # En una mezcla de Y y O no se puede quitar una parte sin cambiar el resultado: se comprueban todas después.
                 checks = [tr("todas las reglas, porque alguna no se puede expresar con find")]
@@ -1008,7 +1080,7 @@ def build_command(state: dict, folders_to: str | None = None, server: "ServerToo
     else:
         steps = ((_kind_tests(state["kind"]), ""), (_name_tests(state["name"]), tr("el nombre (expresión regular o sin diacríticos)")),
                  (_date_tests(state["date"]), tr("la fecha de creación")),
-                 (_size_tests(state["size"]), ""), (_grep_tests(state["content"], server), tr("el texto, sin diacríticos")))
+                 (_size_tests(state["size"]), ""), (_grep_tests(state["content"], server, documents), tr("el texto, sin diacríticos")))
         for part, note in steps:
             if part is None:
                 checks.append(note)
@@ -1018,6 +1090,9 @@ def build_command(state: dict, folders_to: str | None = None, server: "ServerToo
             checks.append(tr("la hora"))
         if state.get("tag", {}).get("op", "ignore") != "ignore":
             checks.append(tr("la etiqueta"))
+    if documents and (not checks or checks[0] != tr("todas las reglas, porque alguna no se puede expresar con find")) and \
+            tr("el texto, sin diacríticos") not in checks:
+        checks.append(_documents_check())
     if state.get("archives"):
         checks.append(tr("lo que hay dentro de los comprimidos"))
     roots = state.get("roots", []) or ["."]
@@ -1126,12 +1201,20 @@ def _report_find_errors(errors: bytes, status: int, found: Found) -> None:
 
 def _residual_state(state: dict, command: Command, server: "ServerTools | None" = None) -> dict | None:
     """Lo pedido, solo con lo que `find` no ha podido comprobar. None si no queda nada."""
-    if not [check for check in command.python_checks if check != tr("lo que hay dentro de los comprimidos")]:
+    pending = [check for check in command.python_checks if check != tr("lo que hay dentro de los comprimidos")]
+    if not pending:
         return None
     if state.get("advanced"):
-        return state
+        # Si solo faltan los documentos, lo demás ya lo ha decidido `find`: las reglas se vuelven a comprobar solo con ellos.
+        return {**state, "documents_rest": True} if pending == [_documents_check()] else state
     blank = default_state()
-    residual = {**state, "kind": blank["kind"], "size": blank["size"], "content": state["content"] if _grep_tests(state["content"], server) is None else blank["content"]}
+    if _grep_tests(state["content"], server) is None:
+        content = state["content"]
+    elif _documents_check() in command.python_checks:
+        content = {**state["content"], "documents_only": True}  # lo demás ya lo ha mirado `grep`
+    else:
+        content = blank["content"]
+    residual = {**state, "kind": blank["kind"], "size": blank["size"], "content": content}
     if _name_tests(state["name"]) is not None:
         residual["name"] = blank["name"]
     if _date_tests(state["date"]) is not None:

@@ -175,7 +175,8 @@ def readable(monkeypatch):
 
 
 def test_with_permission_the_text_is_read_from_the_server(readable):
-    found = run_search(spec(content={"text": "HOLA"}, remote_read=True))
+    # «informe.pdf» es texto con otro nombre: sin mirar dentro de los documentos, para que se lea como los demás.
+    found = run_search(spec(content={"text": "HOLA"}, remote_read=True, documents=False))
     assert names(found) == ["informe.pdf"]
     assert len(readable.opened) == 6  # todos, también el de 5 MB: el límite es de 10
     assert any("se leyeron 3 archivos" in note for note in found.notes)  # los demás no se dejan abrir
@@ -449,7 +450,7 @@ def test_the_servers_own_find_is_used_and_brings_the_data(shell_server):
 @gnu_find
 def test_on_the_server_grep_looks_for_the_text_and_python_for_the_rest(shell_server):
     _base, root, connection = shell_server
-    assert names(run_search(server_spec(root, content={"text": "hola"}))) == ["informe final.pdf"]
+    assert names(run_search(server_spec(root, content={"text": "hola"}, documents=False))) == ["informe final.pdf"]  # es texto, no un PDF
     assert names(run_search(server_spec(root, name={"text": r"^inf.*\.pdf$", "regex": True}))) == ["informe final.pdf", "informe.pdf"]
     # Como el `find` de este equipo: un enlace a una carpeta no cuenta como carpeta, y no se entra en él.
     assert names(run_search(server_spec(root, kind={"kind": "folders"}))) == ["cache", "más hondo", "sub"]
@@ -459,6 +460,16 @@ def test_on_the_server_grep_looks_for_the_text_and_python_for_the_rest(shell_ser
     # Sin diacríticos no lo sabe hacer grep: sin permiso para leer los archivos, se dice.
     found = run_search(server_spec(root, content={"text": "hóla", "diacritics": True}))
     assert not found.paths and any("Leer los archivos" in note for note in found.notes)
+
+
+@gnu_find
+def test_with_rules_that_find_cannot_do_the_text_is_not_given_as_found_without_reading_it(shell_server):
+    _base, root, _connection = shell_server
+    rules = [{"field": "name", "value": {**default_state()["name"], "text": r"^inf", "regex": True}, "negate": False, "join": "and"},
+             {"field": "content", "value": {**default_state()["content"], "text": "hola"}, "negate": True, "join": "and"}]
+    found = run_search(server_spec(root, advanced=True, clauses=rules, documents=False))
+    # Todas las reglas las comprueba el programa: sin leer los archivos, ni «contiene» ni «no contiene».
+    assert not found.paths and any("Leer los archivos" in note for note in found.notes), found.notes
 
 
 @gnu_find

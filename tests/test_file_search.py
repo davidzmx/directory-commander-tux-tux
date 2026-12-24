@@ -485,7 +485,8 @@ def run_with_find(state) -> list[str]:
     {"advanced": True, "clauses": [clause("name", query("mascota")), clause("kind", {"kind": "folders"}, negate=True)]},
 ])
 def test_command_and_program_find_the_same(tree, changes):
-    state = spec(tree, **changes)
+    # Sin mirar dentro de los documentos: eso lo hace el programa después, y el comando solo los deja pasar.
+    state = spec(tree, documents=False, **changes)
     assert run_with_find(state) == names_of(run_search(state)), describe_command(build_command(state))
 
 
@@ -515,7 +516,7 @@ def test_a_pipe_in_the_folder_does_not_hang_the_search_of_text(tmp_path, content
 @needs_linux
 def test_cancelling_is_noticed_while_find_writes_nothing_and_ends_what_it_runs(tmp_path, monkeypatch):
     os.mkfifo(tmp_path / "tubo")
-    monkeypatch.setattr(file_search, "_grep_tests", lambda _query, _server=None: ["-exec", "grep", "-q", "aguja", "--", "{}", ";"])  # sin la protección: se queda leyendo la tubería
+    monkeypatch.setattr(file_search, "_grep_tests", lambda _query, _server=None, _documents=False: ["-exec", "grep", "-q", "aguja", "--", "{}", ";"])  # sin la protección: se queda leyendo la tubería
     limit = time.monotonic() + 0.3
     spawned = []
     real = subprocess.Popen
